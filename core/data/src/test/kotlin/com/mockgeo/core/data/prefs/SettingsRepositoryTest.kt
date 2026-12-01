@@ -46,6 +46,52 @@ class SettingsRepositoryTest {
         assertThat(repository.settings.first().rootSuMode).isEqualTo(RootSuMode.STDIN)
     }
 
+    @Test fun `corrupted persisted values are clamped on read`() = runTest {
+        val store = MemoryStore()
+        store.data.value = androidx.datastore.preferences.core.mutablePreferencesOf(
+            androidx.datastore.preferences.core.stringPreferencesKey("engine") to "removed-engine",
+            androidx.datastore.preferences.core.longPreferencesKey("sim_interval_ms") to 0L,
+            androidx.datastore.preferences.core.doublePreferencesKey("gps_accuracy_m") to 0.0,
+            androidx.datastore.preferences.core.doublePreferencesKey("jitter_m") to 500.0,
+            androidx.datastore.preferences.core.doublePreferencesKey("route_speed_mps") to Double.NaN,
+            androidx.datastore.preferences.core.intPreferencesKey("step_cadence_spm") to 999,
+            androidx.datastore.preferences.core.intPreferencesKey("history_limit") to 1,
+            androidx.datastore.preferences.core.doublePreferencesKey("altitude_m") to Double.POSITIVE_INFINITY,
+            androidx.datastore.preferences.core.intPreferencesKey("satellites") to 99,
+            androidx.datastore.preferences.core.stringPreferencesKey("theme") to "neon",
+            androidx.datastore.preferences.core.stringPreferencesKey("map_provider") to "unknown",
+        )
+        val settings = SettingsRepository(store).settings.first()
+        assertThat(settings.engineId).isEqualTo("provider")
+        assertThat(settings.simIntervalMs).isEqualTo(200L)
+        assertThat(settings.gpsAccuracyM).isEqualTo(1.0)
+        assertThat(settings.jitterMeters).isEqualTo(50.0)
+        assertThat(settings.routeSpeedMps).isEqualTo(1.4)
+        assertThat(settings.stepCadenceSpm).isEqualTo(300)
+        assertThat(settings.historyLimit).isEqualTo(10)
+        assertThat(settings.altitudeM).isEqualTo(0.0)
+        assertThat(settings.satellites).isEqualTo(64)
+        assertThat(settings.theme).isEqualTo("system")
+        assertThat(settings.mapProvider).isEqualTo("amap")
+    }
+
+    @Test fun `valid persisted values are not altered by sanitizing`() = runTest {
+        val custom = AppSettings(engineId = "root", simIntervalMs = 500, gpsAccuracyM = 7.5,
+            jitterMeters = 3.0, routeSpeedMps = 12.0, stepCadenceSpm = 150, historyLimit = 200,
+            theme = "dark", altitudeM = -20.0, satellites = 0, mapProvider = "osm")
+        assertThat(custom.sanitized()).isEqualTo(custom)
+        assertThat(AppSettings().sanitized()).isEqualTo(AppSettings())
+    }
+
+    @Test fun `setters reject out of range values`() = runTest {
+        val repository = SettingsRepository(MemoryStore())
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> { repository.setInterval(100) }
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> { repository.setSatellites(65) }
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> { repository.setStepCadence(301) }
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> { repository.setJitter(true, 50.1) }
+        assertThat(repository.settings.first()).isEqualTo(AppSettings())
+    }
+
     @Test fun `choosing map or editing settings does not grant consent and withdrawal persists`() = runTest {
         val store = MemoryStore()
         val repository = SettingsRepository(store)

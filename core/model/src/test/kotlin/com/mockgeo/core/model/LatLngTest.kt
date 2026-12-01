@@ -106,6 +106,20 @@ class JoystickVectorTest {
     }
 
     @Test
+    fun `input outside unit circle is clamped to magnitude 1`() {
+        val v = JoystickVector.fromRaw(3f, 4f)
+        assertThat(v.magnitude).isWithin(1e-6f).of(1f)
+        assertThat(v.toBearingDeg()).isWithin(0.01f).of(
+            Math.toDegrees(kotlin.math.atan2(3.0, -4.0)).toFloat().let { (it + 360f) % 360f })
+    }
+
+    @Test
+    fun `non finite input is idle`() {
+        assertThat(JoystickVector.fromRaw(Float.NaN, 0f).isIdle).isTrue()
+        assertThat(JoystickVector.fromRaw(Float.POSITIVE_INFINITY, 0f).isIdle).isTrue()
+    }
+
+    @Test
     fun `magnitude scales between dead zone and edge`() {
         // 死区 0.1：输入 0.55 → (0.55-0.1)/0.9 = 0.5
         val v = JoystickVector.fromRaw(0.55f, 0f)

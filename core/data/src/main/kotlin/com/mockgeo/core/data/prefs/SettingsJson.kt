@@ -34,25 +34,25 @@ internal object SettingsJson {
         require(integer(root, "version", 1..1) == 1) { "不支持的设置版本" }
         val payload = root.opt("settings") as? JSONObject ?: error("缺少 settings 对象")
         val theme = string(payload, "theme")
-        require(theme in listOf("system", "light", "dark")) { "主题应为 system、light 或 dark" }
+        require(theme in AppSettings.THEMES) { "主题应为 system、light 或 dark" }
         val language = string(payload, "language")
         require(language == "system" || language.matches(Regex("[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*"))) {
             "语言代码无效"
         }
         return AppSettings(
-            simIntervalMs = integer(payload, "simIntervalMs", 200..2000).toLong(),
-            gpsAccuracyM = number(payload, "gpsAccuracyM", 1.0..50.0),
+            simIntervalMs = integer(payload, "simIntervalMs", AppSettings.INTERVAL_RANGE_MS.toIntRange()).toLong(),
+            gpsAccuracyM = number(payload, "gpsAccuracyM", AppSettings.ACCURACY_RANGE_M),
             jitterEnabled = boolean(payload, "jitterEnabled"),
-            jitterMeters = number(payload, "jitterMeters", 0.0..50.0),
-            routeSpeedMps = number(payload, "routeSpeedMps", 0.1..30.0),
-            stepCadenceSpm = integer(payload, "stepCadenceSpm", 0..300),
-            historyLimit = integer(payload, "historyLimit", 10..1000),
+            jitterMeters = number(payload, "jitterMeters", AppSettings.JITTER_RANGE_M),
+            routeSpeedMps = number(payload, "routeSpeedMps", AppSettings.ROUTE_SPEED_RANGE_MPS),
+            stepCadenceSpm = integer(payload, "stepCadenceSpm", AppSettings.CADENCE_RANGE_SPM),
+            historyLimit = integer(payload, "historyLimit", AppSettings.HISTORY_LIMIT_RANGE),
             screenKeepOn = boolean(payload, "screenKeepOn"),
             theme = theme,
             language = language,
             networkProviderToo = boolean(payload, "networkProviderToo"),
-            altitudeM = number(payload, "altitudeM", -500.0..9000.0),
-            satellites = integer(payload, "satellites", 0..64),
+            altitudeM = number(payload, "altitudeM", AppSettings.ALTITUDE_RANGE_M),
+            satellites = integer(payload, "satellites", AppSettings.SATELLITES_RANGE),
             sineSpeedCurve = boolean(payload, "sineSpeedCurve"),
         )
     }
@@ -68,6 +68,8 @@ internal object SettingsJson {
         require(number == number.toInt().toDouble()) { "$key 必须为整数" }
         return number.toInt()
     }
+
+    private fun LongRange.toIntRange(): IntRange = first.toInt()..last.toInt()
 
     private fun boolean(json: JSONObject, key: String): Boolean =
         json.opt(key) as? Boolean ?: error("$key 必须为 true 或 false")

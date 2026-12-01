@@ -66,11 +66,11 @@ data class JoystickVector(val dx: Float, val dy: Float) {
     companion object {
         const val DEAD_ZONE = 0.1f
 
-        /** 原始输入应用死区后归一化。 */
+        /** 原始输入应用死区后归一化；超出单位圆的输入夹到幅值 1，非有限值视为空闲。 */
         fun fromRaw(rawX: Float, rawY: Float): JoystickVector {
             val m = kotlin.math.sqrt(rawX * rawX + rawY * rawY)
-            if (m <= DEAD_ZONE) return JoystickVector(0f, 0f)
-            val scaled = (m - DEAD_ZONE) / (1f - DEAD_ZONE)
+            if (!m.isFinite() || m <= DEAD_ZONE) return JoystickVector(0f, 0f)
+            val scaled = ((m - DEAD_ZONE) / (1f - DEAD_ZONE)).coerceAtMost(1f)
             return JoystickVector(rawX / m * scaled, rawY / m * scaled)
         }
     }

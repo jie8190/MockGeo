@@ -44,8 +44,45 @@ data class AppSettings(
     val rootSuPath: String = "",
     val rootSuMode: RootSuMode = RootSuMode.AUTO,
 ) {
+    /**
+     * 把持久化值收敛到各 setter / 备份导入允许的范围。
+     *
+     * setter 与导入都会校验，但 DataStore 文件可能来自损坏、手工编辑或未来版本；
+     * 越界值（如 satellites=99、accuracy=0）会让 SimConfig 的 require 在每次 tick 抛异常，
+     * 间隔为 0 则使模拟循环空转。读取时统一夹取，未知枚举值回落默认。
+     */
+    fun sanitized(): AppSettings {
+        val defaults = AppSettings()
+        return copy(
+            engineId = engineId.takeIf { it in ENGINE_IDS } ?: defaults.engineId,
+            simIntervalMs = simIntervalMs.coerceIn(INTERVAL_RANGE_MS),
+            gpsAccuracyM = gpsAccuracyM.finiteIn(ACCURACY_RANGE_M, defaults.gpsAccuracyM),
+            jitterMeters = jitterMeters.finiteIn(JITTER_RANGE_M, defaults.jitterMeters),
+            routeSpeedMps = routeSpeedMps.finiteIn(ROUTE_SPEED_RANGE_MPS, defaults.routeSpeedMps),
+            stepCadenceSpm = stepCadenceSpm.coerceIn(CADENCE_RANGE_SPM),
+            historyLimit = historyLimit.coerceIn(HISTORY_LIMIT_RANGE),
+            theme = theme.takeIf { it in THEMES } ?: defaults.theme,
+            altitudeM = altitudeM.finiteIn(ALTITUDE_RANGE_M, defaults.altitudeM),
+            satellites = satellites.coerceIn(SATELLITES_RANGE),
+            mapProvider = mapProvider.takeIf { it in MAP_PROVIDERS } ?: defaults.mapProvider,
+        )
+    }
+
     companion object {
         val ENGINE_IDS = listOf("provider", "xposed", "root")
+        val THEMES = listOf("system", "light", "dark")
+        val MAP_PROVIDERS = listOf("osm", "amap")
+        val INTERVAL_RANGE_MS = 200L..2000L
+        val ACCURACY_RANGE_M = 1.0..50.0
+        val JITTER_RANGE_M = 0.0..50.0
+        val ROUTE_SPEED_RANGE_MPS = 0.1..30.0
+        val CADENCE_RANGE_SPM = 0..300
+        val HISTORY_LIMIT_RANGE = 10..1000
+        val ALTITUDE_RANGE_M = -500.0..9000.0
+        val SATELLITES_RANGE = 0..64
+
+        private fun Double.finiteIn(range: ClosedFloatingPointRange<Double>, fallback: Double): Double =
+            if (isFinite()) coerceIn(range) else fallback
     }
 }
 
@@ -85,7 +122,7 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
             jitterEnabled = p[Keys.JITTER_ON] ?: false,
             jitterMeters = p[Keys.JITTER_M] ?: 0.0,
             routeSpeedMps = p[Keys.ROUTE_SPEED] ?: 1.4,
-            stepCadenceSpm = (p[Keys.CADENCE] ?: 0).coerceIn(0, 300),
+            stepCadenceSpm = p[Keys.CADENCE] ?: 0,
             historyLimit = p[Keys.HISTORY_LIMIT] ?: 100,
             screenKeepOn = p[Keys.KEEP_ON] ?: false,
             theme = p[Keys.THEME] ?: "system",
@@ -100,7 +137,7 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
             compatibilityMode = p[Keys.COMPATIBILITY] ?: false,
             rootSuPath = p[Keys.ROOT_SU_PATH] ?: "",
             rootSuMode = RootSuMode.parse(p[Keys.ROOT_SU_MODE]),
-        )
+        ).sanitized()
     }
 
     suspend fun setEngine(id: String) {
@@ -109,17 +146,17 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
     }
 
     suspend fun setInterval(ms: Long) {
-        require(ms in 200..2000) { "interval out of range: $ms" }
+        require(ms in AppSettings.INTERVAL_RANGE_MS) { "interval out of range: $ms" }
         store.edit { it[Keys.INTERVAL] = ms }
     }
 
     suspend fun setAccuracy(m: Double) {
-        require(m in 1.0..50.0) { "accuracy out of range: $m" }
+        require(m in AppSettings.ACCURACY_RANGE_M) { "accuracy out of range: $m" }
         store.edit { it[Keys.ACCURACY] = m }
     }
 
     suspend fun setJitter(enabled: Boolean, meters: Double) {
-        require(meters in 0.0..SimConfigMaxJitter) { "jitter out of range: $meters" }
+        require(meters in AppSettings.JITTER_RANGE_M) { "jitter out of range: $meters" }
         store.edit {
             it[Keys.JITTER_ON] = enabled
             it[Keys.JITTER_M] = meters
@@ -127,19 +164,19 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
     }
 
     suspend fun setRouteSpeed(mps: Double) {
-        require(mps in 0.1..30.0) { "speed out of range: $mps" }
+        require(mps in AppSettings.ROUTE_SPEED_RANGE_MPS) { "speed out of range: $mps" }
         store.edit { it[Keys.ROUTE_SPEED] = mps }
     }
 
     suspend fun setHistoryLimit(limit: Int) {
-        require(limit in 10..1000) { "history limit out of range: $limit" }
+        require(limit in AppSettings.HISTORY_LIMIT_RANGE) { "history limit out of range: $limit" }
         store.edit { it[Keys.HISTORY_LIMIT] = limit }
     }
 
     suspend fun setScreenKeepOn(on: Boolean) = store.edit { it[Keys.KEEP_ON] = on }
 
     suspend fun setTheme(theme: String) {
-        require(theme in listOf("system", "light", "dark")) { "未知主题" }
+        require(theme in AppSettings.THEMES) { "未知主题" }
         store.edit { it[Keys.THEME] = theme }
     }
 
@@ -147,24 +184,24 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
         store.edit { it[Keys.NETWORK_TOO] = too }
 
     suspend fun setAltitude(m: Double) {
-        require(m in -500.0..9000.0) { "altitude out of range: $m" }
+        require(m in AppSettings.ALTITUDE_RANGE_M) { "altitude out of range: $m" }
         store.edit { it[Keys.ALTITUDE] = m }
     }
 
     suspend fun setSatellites(n: Int) {
-        require(n in 0..64) { "satellites out of range: $n" }
+        require(n in AppSettings.SATELLITES_RANGE) { "satellites out of range: $n" }
         store.edit { it[Keys.SATELLITES] = n }
     }
 
     suspend fun setStepCadence(spm: Int) {
-        require(spm in 0..300)
+        require(spm in AppSettings.CADENCE_RANGE_SPM) { "step cadence out of range: $spm" }
         store.edit { it[Keys.CADENCE] = spm }
     }
 
     suspend fun setSineCurve(on: Boolean) = store.edit { it[Keys.SINE_CURVE] = on }
 
     suspend fun setMapProvider(id: String) {
-        require(id in listOf("osm", "amap")) { "未知地图服务" }
+        require(id in AppSettings.MAP_PROVIDERS) { "未知地图服务" }
         store.edit { it[Keys.MAP_PROVIDER] = id }
     }
     suspend fun setAmapConsent(agreed: Boolean) = store.edit {
