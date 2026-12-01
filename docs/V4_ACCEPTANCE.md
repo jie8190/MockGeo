@@ -37,10 +37,10 @@
 | 高德地图显示 | [设备截图 map.png](screenshots-v4/map.png) | 高德真实北京底图、署名及主界面已实际显示；不等于已完成速度对比 |
 | 地点搜索和逆地理编码 | 代码与本地 SDK 签名核对，已接入 VM | 功能已实现；本轮高德查询的设备端成功率与耗时尚未测量 |
 | 驾车/步行/骑行规划 | 三种 SDK 请求与坐标转换已实现 | 设备端道路结果、分段拼接与耗时尚未验证 |
-| 最终集成构建 | [v4-final-build.log](../../_tools/v4-final-build.log) 记录 `BUILD SUCCESSFUL`，含主应用/测试 APK 编译及主应用/模块 Lint | 最终源码构建与静态检查通过；最终 APK 位于 releases/0.4.0 |
+| 最终集成构建 | v4-final-build.log（工作区 `_tools/v4-final-build.log`，本地日志未随仓库发布，2026-12-01 核对时已不在工作区） 记录 `BUILD SUCCESSFUL`，含主应用/测试 APK 编译及主应用/模块 Lint | 最终源码构建与静态检查通过；最终 APK 位于 releases/0.4.0 |
 | JVM / debug 单测 | 当前报告合计 106 项，0 失败、0 错误；包含 6 项坐标转换和 10 项路线编辑测试 | 当前单测报告通过；不替代真实 Room 升级与 SDK 请求验证 |
 | native 打包 | SDK JAR 与已构建 APK 中四个高德 ARM 库路径、大小、CRC 一致，APK 采用未压缩条目 | AGP 已正确打包 ARM32/ARM64 高德库，无需重复复制到 jniLibs |
-| 先前地图 instrumentation 命令 | [v4-map-smoke.log](../../_tools/v4-map-smoke.log) 为 `INSTRUMENTATION_FAILED`，目标为 helper 类名 | 命令未进入用例，不计为搜索/路线功能通过或失败 |
+| 先前地图 instrumentation 命令 | v4-map-smoke.log（工作区 `_tools/v4-map-smoke.log`，本地日志未随仓库发布，2026-12-01 核对时已不在工作区） 为 `INSTRUMENTATION_FAILED`，目标为 helper 类名 | 命令未进入用例，不计为搜索/路线功能通过或失败 |
 | Room 迁移与本地编辑设备回归 | 新增 [DataSmokeChecks.kt](../app/src/androidTest/kotlin/com/mockgeo/app/DataSmokeChecks.kt) | 测试代码已备好，尚未在手机执行 |
 
 原 0.3.0 的标准引擎和 LSPosed 设备验证保留于 [V2_ACCEPTANCE.md](V2_ACCEPTANCE.md)。该记录支持原引擎基线，不扩大为本轮地图、地点服务和数据库升级均已在手机通过。

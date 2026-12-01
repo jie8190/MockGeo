@@ -148,9 +148,13 @@ MockGeo/
 # 系统模块保持原有可读类名；不对钩子进行深度混淆
 ./gradlew :module:assembleDebug
 
-# 运行全模块单元测试
-./gradlew :core:model:test :core:route:test :core:data:testDebugUnitTest :core:engine:testDebugUnitTest :module:testDebugUnitTest
+# 运行全模块单元测试（含主应用 JVM 单测）
+./gradlew :core:model:test :core:route:test :core:data:testDebugUnitTest :core:engine:testDebugUnitTest :module:testDebugUnitTest :app:testDebugUnitTest
 ```
+
+**Windows 构建注意（2026-12-01 实测）**：
+- `JAVA_HOME` 须指向 **JDK 17**。若用 Android Studio 自带的 JBR 21，纯 JVM 模块会报 `Inconsistent JVM-target compatibility ... compileJava (17) and compileKotlin (21)`。
+- 工程路径含中文等非 ASCII 字符时，AGP 在配置阶段直接拒绝；即使加 `-Pandroid.overridePathCheck=true` 能编译，测试进程仍会对所有测试类报 `ClassNotFoundException`。请把工程放在纯 ASCII 路径下构建和测试。
 
 正式发行使用通用包；ARM64 专用包可按上述命令自行构建。构建与校验细节见 [APK 体积优化](docs/APK_SIZE.md)。
 

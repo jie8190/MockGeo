@@ -81,7 +81,7 @@
 | `:module` | 9 | 模块配置、revision、失联租约 |
 | **合计** | **90** | **全部通过** |
 
-主应用与模块 APK 构建、Android Lint 均通过；不将通过静态检查表述为没有任何警告。测试报告位于各模块 `build/test-results/`；最新构建与检查日志见 [v2-receipt-fix-build.log](../../_tools/v2-receipt-fix-build.log)。以下另列真实设备检查，不以单元测试替代 Android/LSPosed 行为验证。
+主应用与模块 APK 构建、Android Lint 均通过；不将通过静态检查表述为没有任何警告。测试报告位于各模块 `build/test-results/`；最新构建与检查日志见 v2-receipt-fix-build.log（工作区 `_tools/v2-receipt-fix-build.log`，本地日志未随仓库发布，2026-12-01 核对时已不在工作区）。以下另列真实设备检查，不以单元测试替代 Android/LSPosed 行为验证。
 
 ### Android 16 / Xiaomi 15 设备验证
 
@@ -114,13 +114,13 @@
 | 停止回执 | `enabled=false`，revision 已推进 |
 | 清理 | 确认禁用并恢复原引擎与设置 |
 
-原始日志：[v2-device-smoke.log](../../_tools/v2-device-smoke.log)，最终结果 `passedSteps=9`。上述通过范围包括实际 GPS 监听器接收位置，不仅是模块安装或回执读写。
+原始日志：v2-device-smoke.log（工作区 `_tools/v2-device-smoke.log`，本地日志未随仓库发布，2026-12-01 核对时已不在工作区），最终结果 `passedSteps=9`。上述通过范围包括实际 GPS 监听器接收位置，不仅是模块安装或回执读写。
 
 ### 验证边界
 
 15 秒进程死亡租约已通过独立设备检查：在测试应用报告 `LEASE_READY` 后启动独立 `uid=1000/package=android` 观察者，再执行 `am force-stop com.mockgeo.app`。强制停止后约 14.9 秒的样本仍为 `isMock=true/testBeijing=true`，约 15.9 秒的样本开始返回 `location=NULL`，之后样本持续为空。此时主应用进程和前台服务均不存在；没有重新打开主应用来触发清理。结果符合 15 秒租约加 1 秒采样分辨率，证明系统不再返回旧模拟点。设备当时没有可用的真实 GPS 缓存，因此不将空位置描述为已获取新的真实坐标。
 
-原始证据：[独立观察日志](../../_tools/v2-lease-observer.log)、[强制停止时间](../../_tools/v2-lease-force-stop-at.txt)、[租约测试启动日志](../../_tools/v2-lease-start.log)。租约启动日志最后的 `Process crashed` 是本次主动强制停止测试进程的预期结果，不是自然崩溃。
+原始证据：独立观察日志（工作区 `_tools/v2-lease-observer.log`，本地日志未随仓库发布，2026-12-01 核对时已不在工作区）、强制停止时间（工作区 `_tools/v2-lease-force-stop-at.txt`，本地日志未随仓库发布，2026-12-01 核对时已不在工作区）、租约测试启动日志（工作区 `_tools/v2-lease-start.log`，本地日志未随仓库发布，2026-12-01 核对时已不在工作区）。租约启动日志最后的 `Process crashed` 是本次主动强制停止测试进程的预期结果，不是自然崩溃。
 
 本次验证覆盖表内路径；其他 ROM、长时间后台/锁屏、各类权限撤回、所有文件选择器和悬浮窗旋转组合未穷尽。这些属于后续兼容性扩展验证，不扩大本次已通过的结论，也不列为尚未完成的核心功能。
 
