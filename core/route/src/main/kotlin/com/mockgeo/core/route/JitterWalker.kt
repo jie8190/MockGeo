@@ -45,12 +45,20 @@ class JitterWalker(
         return Offset(offsetX, offsetY)
     }
 
-    /** 把米制偏移叠加到经纬度上。 */
+    /**
+     * 把米制偏移叠加到经纬度上。
+     *
+     * 结果经过归一化：在 ±180° 经线附近经度回绕，在极点附近纬度夹取。
+     * 否则 LatLng 构造会因越界抛异常，tick 循环会把它当成"位置更新失败"并停止模拟。
+     */
     fun apply(base: LatLng, offset: Offset): LatLng {
         if (offset.x == 0.0 && offset.y == 0.0) return base
         val dLat = offset.y / 111_320.0
         val dLng = offset.x / (111_320.0 * cos(Math.toRadians(base.lat)).coerceAtLeast(1e-6))
-        return LatLng(base.lat + dLat, base.lng + dLng)
+        return LatLng(
+            lat = LatLng.normalizeLat(base.lat + dLat),
+            lng = LatLng.normalizeLng(base.lng + dLng),
+        )
     }
 
     data class Offset(val x: Double, val y: Double)

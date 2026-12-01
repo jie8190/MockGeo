@@ -44,7 +44,9 @@ object Gpx {
         private var current: Point? = null
         private var pointTag: String? = null
         private val text = StringBuilder()
+        /** metadata/trk/rte 级名称优先；点自身的 name（如 exportWaypoint 输出）仅作回落。 */
         private var name: String? = null
+        private var pointName: String? = null
 
         override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes) {
             val tag = localName?.takeIf { it.isNotEmpty() } ?: qName.orEmpty().substringAfter(':')
@@ -68,7 +70,10 @@ object Gpx {
                 "ele" -> current?.altitude = value.toDoubleOrNull()?.takeIf { it.isFinite() }
                 "time" -> current?.time = runCatching { java.time.Instant.parse(value).toEpochMilli() }.getOrNull()
                 "speed" -> current?.speed = value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
-                "name" -> if (name == null && value.isNotEmpty()) name = value
+                "name" -> if (value.isNotEmpty()) {
+                    if (pointTag == null) { if (name == null) name = value }
+                    else if (pointName == null) pointName = value
+                }
             }
             if (tag == pointTag) {
                 current?.let { points += it }
@@ -91,7 +96,7 @@ object Gpx {
                 } else null
                 RoutePoint(seq = i, lat = point.position.lat, lng = point.position.lng,
                     altitude = point.altitude, speedMps = speed)
-            }, name)
+            }, name ?: pointName)
         }
     }
 

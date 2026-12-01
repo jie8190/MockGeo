@@ -212,6 +212,43 @@ class JitterWalkerTest {
         val moved = w.apply(base, JitterWalker.Offset(0.0, 111.32)) // 北移 111.32m ≈ 0.001°
         assertThat(moved.lat - base.lat).isWithin(1e-5).of(0.001)
     }
+
+    @Test
+    fun `apply wraps longitude across the date line instead of throwing`() {
+        val w = JitterWalker.deterministic(0.0, seed = 1L)
+        val east = w.apply(LatLng(0.0, 179.99999), JitterWalker.Offset(10.0, 0.0))
+        assertThat(east.lng).isLessThan(0.0)
+        assertThat(east.lng).isWithin(1e-4).of(-179.99992)
+        val west = w.apply(LatLng(0.0, -179.99999), JitterWalker.Offset(-10.0, 0.0))
+        assertThat(west.lng).isGreaterThan(0.0)
+        assertThat(west.lng).isAtMost(180.0)
+    }
+
+    @Test
+    fun `apply clamps latitude near the poles instead of throwing`() {
+        val w = JitterWalker.deterministic(0.0, seed = 1L)
+        val north = w.apply(LatLng(89.99999, 0.0), JitterWalker.Offset(0.0, 10.0))
+        assertThat(north.lat).isEqualTo(90.0)
+        val south = w.apply(LatLng(-89.99999, 0.0), JitterWalker.Offset(0.0, -10.0))
+        assertThat(south.lat).isEqualTo(-90.0)
+    }
+
+    @Test
+    fun `stepped jitter around the date line always yields valid coordinates`() {
+        val w = JitterWalker.deterministic(MAX_JITTER, seed = 3L)
+        val base = LatLng(10.0, 180.0)
+        repeat(200) {
+            val p = w.apply(base, w.step(0.5))
+            assertThat(p.lng).isAtLeast(-180.0)
+            assertThat(p.lng).isAtMost(180.0)
+            // 回绕后与基点的距离仍不超过半径（略放宽浮点误差）
+            assertThat(base.distanceTo(p)).isAtMost(MAX_JITTER * 1.01)
+        }
+    }
+
+    private companion object {
+        const val MAX_JITTER = com.mockgeo.core.model.SimConfig.MAX_JITTER_METERS
+    }
 }
 
 class JoystickMoverTest {

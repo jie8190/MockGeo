@@ -22,7 +22,7 @@ class RouteSimulator(
     private val cumulative: DoubleArray
     private val length: Double
 
-    /** 当前已行进距离（米）。PING_PONG 反向后表示"沿反方向的行进距离"。 */
+    /** 沿正向折线的当前位置（米，0..totalDistance）。PING_PONG 反向时该值递减，而非另计"反向距离"。 */
     private var traveled = 0.0
 
     /** PING_PONG 方向：+1 正向 / -1 反向。 */

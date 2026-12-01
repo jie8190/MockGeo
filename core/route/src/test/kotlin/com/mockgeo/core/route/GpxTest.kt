@@ -132,4 +132,25 @@ class GpxTest {
         assertThat(Gpx.parse("<gpx><trkpt lat='1' lon='2'></gpx>")).isNull()
     }
 
+
+    @Test
+    fun `point names do not override the track name`() {
+        val track = Gpx.parse("""<?xml version="1.0"?>
+            <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+              <wpt lat="1" lon="2"><name>起点标记</name></wpt>
+              <trk><name>晨跑</name><trkseg>
+                <trkpt lat="1" lon="2"><name>p1</name></trkpt>
+                <trkpt lat="1.001" lon="2"/>
+              </trkseg></trk>
+            </gpx>""")
+        assertThat(track!!.name).isEqualTo("晨跑")
+        assertThat(track.points).hasSize(3)
+    }
+
+    @Test
+    fun `single exported waypoint keeps its own name`() {
+        val track = Gpx.parse(Gpx.exportWaypoint("home", com.mockgeo.core.model.LatLng(39.9, 116.4)))
+        assertThat(track!!.name).isEqualTo("home")
+        assertThat(track.points).hasSize(1)
+    }
 }

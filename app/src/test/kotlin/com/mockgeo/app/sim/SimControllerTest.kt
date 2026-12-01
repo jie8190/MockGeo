@@ -124,6 +124,18 @@ class SimControllerTest {
         assertThat(first.distanceTo(controller.ui.value.currentPosition!!)).isWithin(0.1).of(10.0)
     }
 
+    @Test fun `fixed jitter on the date line keeps running instead of failing`() = runTest {
+        val sink = Sink(); val controller = controller(sink)
+        controller.updateSettings(AppSettings(jitterEnabled = true, jitterMeters = 50.0))
+        val edge = LatLng(10.0, 180.0)
+        controller.startFixed(edge)
+        runCurrent(); advanceTimeBy(30_000); runCurrent()
+        assertThat(controller.ui.value.engineState).isInstanceOf(EngineState.Running::class.java)
+        assertThat(sink.events.count { it == "update" }).isAtLeast(20)
+        assertThat(sink.events).doesNotContain("stop")
+        sink.snapshots.forEach { assertThat(edge.distanceTo(it.position)).isAtMost(50.5) }
+    }
+
     @Test fun `GPX altitude and segment speed survive playback and pause`() = runTest {
         val sink = Sink(); val controller = controller(sink)
         controller.updateSettings(AppSettings(sineSpeedCurve = false))
