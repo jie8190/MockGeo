@@ -28,7 +28,7 @@
 
 ### 1. 运行模式
 - **LSPosed 模式 (`xposed`)**：需要支持 `libxposed API 102` 的框架，注入 `system_server`，在系统定位服务出口直接合成并分发位置，无需污染系统底层 Provider 缓存，**停止模拟后无需重启即可立即恢复真实物理位置**。
-- **Root 直连 (`root`，实验)**：主应用内置 ARM64 加载器和系统定位载荷，通过 Root 加载并校验独立的系统进程回执，无需另装 MockGeo 模块 APK。Root **0.1.0** 已在 Xiaomi 15 / Android 16 / KernelSU 上完成真实系统定位验收；本版 **0.1.6** 的独立进程加载与 8 项钩子检查通过，尚未单独完成纯 Root 接管系统服务的复测。当前拒绝与驻留的 LSPosed ART 框架叠加运行，需要先停用 LSPosed 注入并手动重启，或继续使用 LSPosed 模式。Root 路径暂不覆盖应用进程内传感器/SDK 缓存钩子。
+- **Root 直连 (`root`，实验)**：主应用内置 ARM64 加载器和系统定位载荷，通过 Root 加载并校验独立的系统进程回执，无需另装 MockGeo 模块 APK。Root **0.1.0** 已在 Xiaomi 15 / Android 16 / KernelSU 上完成真实系统定位验收；**0.1.6** 的独立进程加载与 8 项钩子检查通过。本版 **0.1.7** 只同步共享钩子代码的去重整理，原生加载器未改，尚未重新上机；纯 Root 接管系统服务的复测仍待完成。当前拒绝与驻留的 LSPosed ART 框架叠加运行，需要先停用 LSPosed 注入并手动重启，或继续使用 LSPosed 模式。Root 路径暂不覆盖应用进程内传感器/SDK 缓存钩子。
 - **标准模式 (`provider`)**：无需 Root，通过 Android 系统「开发者选项 → 模拟位置信息应用」运行。
 
 ### 2. 深度无痕与多维环境证据链同步
@@ -55,19 +55,19 @@ LSPosed 模式提供下列可配置的模拟输出。系统接口验收不代表
 
 ## 📦 下载与安装
 
-当前版本：主应用 **0.4.9（通用包 39.15 MB）** · 内置 Root 载荷 **0.1.6** · 可选 LSPosed 模块 **0.3.16**。
+当前版本：主应用 **0.4.10（通用包 39.15 MB）** · 内置 Root 载荷 **0.1.7** · 可选 LSPosed 模块 **0.3.17**。
 
-本版修复循环路线选择丢失，新增步频设置和本机定位诊断，细化高德授权及 Root 错误说明。小米 15 / Android 16 已完成新模块、循环和步频信号验收；原 vivo / Android 17 反馈机型及纯 Root 系统接管仍待分别验证。
+本版修复在 ±180° 经线或极点附近开启坐标浮动时模拟自行停止、GPX 途经点名称覆盖轨迹名称两个问题，并在读取时校验已保存的设置。本版仅完成 JVM 单元测试与构建校验，**尚未真机验证**；0.4.9 的设备验收范围见对应核验记录。
 
-[下载最新版](https://github.com/jie8190/MockGeo/releases/latest) · [更新日志](CHANGELOG.md) · [0.4.9 核验与未完成项](docs/VERIFICATION_0.4.9.md) · [体积优化](docs/APK_SIZE.md) · [定位与后台验证](docs/VERIFICATION_0.4.4.md)
+[下载最新版](https://github.com/jie8190/MockGeo/releases/latest) · [更新日志](CHANGELOG.md) · [0.4.10 核验与未完成项](docs/VERIFICATION_0.4.10.md) · [0.4.9 设备验收](docs/VERIFICATION_0.4.9.md) · [体积优化](docs/APK_SIZE.md) · [定位与后台验证](docs/VERIFICATION_0.4.4.md)
 
 | 安装包文件 | 包名 | 说明 |
 | :--- | :--- | :--- |
-| **`MockGeo-v0.4.9-app.apk`** | `com.mockgeo.app` | 通用 ARM 32/64 位主应用；Root 载荷已内置 |
-| **`MockGeo-v0.3.16-module.apk`** | `com.mockgeo.module` | 仅 LSPosed 模式需要；完整安装后手动重启 |
+| **`MockGeo-v0.4.10-app.apk`** | `com.mockgeo.app` | 通用 ARM 32/64 位主应用；Root 载荷已内置 |
+| **`MockGeo-v0.3.17-module.apk`** | `com.mockgeo.module` | 仅 LSPosed 模式需要；完整安装后手动重启 |
 | `SHA256SUMS.txt` | — | 主应用和 LSPosed 模块的 SHA-256 校验值 |
 
-从 0.4.8 或更早版本升级时，LSPosed 用户需同步更新模块 **0.3.16** 并手动重启；已经实际加载 0.3.16 的测试用户只更新主包即可，无需重复重启。Root 用户只更新主包，若系统已加载旧载荷，需手动重启后再启动 0.1.6。保持原签名覆盖安装，无需卸载应用。
+LSPosed 用户需同步更新模块 **0.3.17** 并手动重启后生效（本版模块只有回调投递代码的去重整理，行为预期不变；继续使用 0.3.16 也可正常运行，只是不含该整理）。Root 用户只更新主包，若系统已加载旧载荷，需手动重启后再启动 0.1.7。保持原签名覆盖安装，无需卸载应用。
 
 ### 快速上手
 
