@@ -1,10 +1,8 @@
 package com.mockgeo.core.engine
 
-import android.app.AppOpsManager
 import android.content.Context
 import android.location.Location
 import android.location.LocationManager
-import android.os.Build
 import android.os.Bundle
 import com.mockgeo.core.model.CheckResult
 import com.mockgeo.core.model.EngineCapability
@@ -166,20 +164,7 @@ class ProviderEngine(
         }
     }
 
-    private fun isMockAppOpAllowed(): Boolean {
-        val ops = context.getSystemService(AppOpsManager::class.java) ?: return false
-        val pkg = context.packageName ?: return false
-        val uid = context.applicationInfo?.uid ?: return false
-        return if (Build.VERSION.SDK_INT >= 29) {
-            ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, uid, pkg) ==
-                AppOpsManager.MODE_ALLOWED
-        } else {
-            // 字符串版 checkOpNoThrow 自 API 19 起公开（int 常量 OP_MOCK_LOCATION 是 @hide）
-            @Suppress("DEPRECATION")
-            ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, uid, pkg) ==
-                AppOpsManager.MODE_ALLOWED
-        }
-    }
+    private fun isMockAppOpAllowed(): Boolean = MockLocationAppOps.isAllowed(context)
 
     private fun Throwable?.toSimError(): SimError = when (this) {
         null -> SimError.ENGINE_CRASH

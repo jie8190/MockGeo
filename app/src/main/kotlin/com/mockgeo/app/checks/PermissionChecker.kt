@@ -1,12 +1,12 @@
 package com.mockgeo.app.checks
 
 import android.Manifest
-import android.app.AppOpsManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.mockgeo.core.engine.MockLocationAppOps
 import com.mockgeo.core.model.CheckResult
 
 /**
@@ -61,25 +61,7 @@ object PermissionChecker {
 
         // 5. mock AppOps（仅 provider 引擎需要）
         if (engineRequiresMockAppOp) {
-            val ops = context.getSystemService(AppOpsManager::class.java)
-            val allowed = ops != null && context.packageName != null && run {
-                val uid = context.applicationInfo.uid
-                if (Build.VERSION.SDK_INT >= 29) {
-                    ops.unsafeCheckOpNoThrow(
-                        AppOpsManager.OPSTR_MOCK_LOCATION,
-                        uid,
-                        context.packageName,
-                    ) == AppOpsManager.MODE_ALLOWED
-                } else {
-                    // 字符串版 checkOpNoThrow 自 API 19 起公开
-                    @Suppress("DEPRECATION")
-                    ops.checkOpNoThrow(
-                        AppOpsManager.OPSTR_MOCK_LOCATION,
-                        uid,
-                        context.packageName,
-                    ) == AppOpsManager.MODE_ALLOWED
-                }
-            }
+            val allowed = MockLocationAppOps.isAllowed(context)
             out += CheckResult(
                 name = "模拟位置 AppOps",
                 ok = allowed,

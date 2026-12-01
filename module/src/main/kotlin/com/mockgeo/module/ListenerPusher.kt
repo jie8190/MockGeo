@@ -3,7 +3,6 @@ package com.mockgeo.module
 import android.location.Location
 import android.location.LocationManager
 import android.os.IBinder
-import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -202,7 +201,7 @@ object ListenerPusher {
             }
         }
         // ROM variants may use LocationResult[, callback].
-        val result = buildLocationResult(loc)
+        val result = LocationDelivery.result(listOf(loc)) // LocationResult 在 API 26~30 为 @hide，反射构造
         if (result != null) {
             for (m in methods) {
                 if (m.name != "onLocationChanged") continue
@@ -235,15 +234,4 @@ object ListenerPusher {
         }
         return false
     }
-
-    /** 反射构造 LocationResult（API 26~30 为 @hide，编译期不可直连）。 */
-    private fun buildLocationResult(loc: Location): Any? = runCatching {
-        val cls = Class.forName("android.location.LocationResult")
-        val create: Method = try {
-            cls.getMethod("create", List::class.java)
-        } catch (e: NoSuchMethodException) {
-            cls.getMethod("wrap", List::class.java)
-        }
-        create.invoke(null, listOf(loc))
-    }.getOrNull()
 }
