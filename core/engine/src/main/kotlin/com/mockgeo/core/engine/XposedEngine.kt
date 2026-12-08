@@ -30,17 +30,28 @@ import kotlinx.coroutines.sync.withLock
  * 4. 运行中看门狗每 5s 对账，发现分叉立即重发期望状态（docs/06 §3.3 ③）；
  * 5. revision 单调：过期回执丢弃（HLocation applied_revision 语义）。
  */
-class XposedEngine(
-    private val context: Context,
+class XposedEngine internal constructor(
+    private val context: Context?,
     private val clock: Clock,
     private val scope: CoroutineScope,
     private val log: SimLogger,
     private val controlProvider: String = ControlPlane.PROVIDER,
     private val expectedBackend: String = "xposed",
+    private val commandTransport: ((command: String, payload: Map<String, Any>) -> ModuleStatus?)? = null,
+    private val statusReader: (() -> ModuleStatus?)? = null,
 ) : SystemHookControl {
 
-    private val lm = context.getSystemService(LocationManager::class.java)
-    private val statusUri: Uri = Uri.parse(ControlPlane.STATUS_URI)
+    constructor(
+        context: Context,
+        clock: Clock,
+        scope: CoroutineScope,
+        log: SimLogger,
+        controlProvider: String = ControlPlane.PROVIDER,
+        expectedBackend: String = "xposed",
+    ) : this(context, clock, scope, log, controlProvider, expectedBackend, null, null)
+
+    private val lm: LocationManager? by lazy { context?.getSystemService(LocationManager::class.java) }
+    private val statusUri: Uri by lazy { Uri.parse(ControlPlane.STATUS_URI) }
 
     private val _state = MutableStateFlow<EngineState>(EngineState.Idle)
 
@@ -53,14 +64,20 @@ class XposedEngine(
 
     @Volatile
     private var desiredEnabled: Boolean = false
+    private var lastLoggedEnabled: Boolean? = null
+    private var lastPublishLogAtMs: Long = 0L
 
     private var watchdog: Job? = null
     private val publishMutex = Mutex()
     private val probeMutex = Mutex()
     @Volatile private var directStatus: ModuleStatus? = null
     private val probe = ControlChannelProbe(clock, expectedBackend, log, send = { nonce ->
-        val extras = Bundle().apply { putString(ControlPlane.KEY_REQUEST_NONCE, nonce) }
-        sendCommand(ControlPlane.CMD_PING, extras)
+        if (commandTransport != null) {
+            commandTransport.invoke(ControlPlane.CMD_PING, mapOf(ControlPlane.KEY_REQUEST_NONCE to nonce))
+        } else {
+            val extras = Bundle().apply { putString(ControlPlane.KEY_REQUEST_NONCE, nonce) }
+            sendCommand(ControlPlane.CMD_PING, extras)
+        }
     }, read = { queryStatus() })
 
     override fun state(): StateFlow<EngineState> = _state
@@ -79,7 +96,7 @@ class XposedEngine(
         val reachable = checked.reachable
         val status = checked.status
         val installedVersion = runCatching {
-            context.packageManager.getPackageInfo("com.mockgeo.module", 0).versionName
+            context?.packageManager?.getPackageInfo("com.mockgeo.module", 0)?.versionName
         }.getOrNull()
         return listOf(
             CheckResult(
@@ -185,6 +202,7 @@ class XposedEngine(
     }
 
     private fun queryStatus(): ModuleStatus? {
+        if (statusReader != null) return statusReader.invoke()
         val direct = directStatus?.takeIf { it.isFresh(clock.currentTimeMillis()) }
         val provider = try { queryProviderStatus() } catch (error: Exception) {
             if (direct == null) throw error
@@ -194,7 +212,7 @@ class XposedEngine(
                 direct.updatedAt >= provider.updatedAt)) direct else provider
     }
 
-    private fun queryProviderStatus(): ModuleStatus? = context.contentResolver.query(
+    private fun queryProviderStatus(): ModuleStatus? = checkNotNull(context) { "Context unavailable" }.contentResolver.query(
             statusUri,
             null,
             null,
@@ -248,32 +266,21 @@ class XposedEngine(
         var lastError: Throwable? = null
         repeat(ControlPlane.CMD_RETRIES) { attempt ->
             val r = runCatching {
-                val extras = Bundle().apply {
-                    putLong(ControlPlane.KEY_REVISION, rev)
-                    putBoolean(ControlPlane.KEY_ENABLED, enabled)
-                    if (cfg != null) {
-                        putDouble(ControlPlane.KEY_LAT, cfg.position.lat)
-                        putDouble(ControlPlane.KEY_LNG, cfg.position.lng)
-                        putDouble(ControlPlane.KEY_ALT, cfg.altitude)
-                        putFloat(ControlPlane.KEY_ACCURACY, cfg.accuracyM)
-                        putFloat(ControlPlane.KEY_SPEED, cfg.speedMps)
-                        putFloat(ControlPlane.KEY_BEARING, cfg.bearingDeg)
-                        putInt(ControlPlane.KEY_SATellites, cfg.satellites)
-                        putBoolean(ControlPlane.KEY_JITTER_ENABLED, cfg.jitterEnabled)
-                        putDouble(ControlPlane.KEY_JITTER_METERS, cfg.jitterMeters)
-                        putLong(ControlPlane.KEY_REPORT_INTERVAL_MS, 1000L)
-                        putBoolean(ControlPlane.KEY_REPORT_MOCK, cfg.reportMock)
-                        putInt(ControlPlane.KEY_STEP_CADENCE, cfg.stepCadenceSpm)
+                val payload = packPublishPayload(rev, enabled, cfg)
+                val direct = if (commandTransport != null) {
+                    commandTransport.invoke(ControlPlane.CMD_SET, payload)
+                } else {
+                    val extras = writePayloadToBundle(payload)
+                    val reply = sendCommand(ControlPlane.CMD_SET, extras)
+                    // 辅助回执：inout 时模块已写入 ack_*；缺失不视为失败（主判据在状态 provider）
+                    if (extras.containsKey(ControlPlane.KEY_ACK_SUCCESS) &&
+                        !extras.getBoolean(ControlPlane.KEY_ACK_SUCCESS)
+                    ) {
+                        throw IllegalStateException(
+                            "module rejected: ${extras.getString(ControlPlane.KEY_ACK_ERROR)}",
+                        )
                     }
-                }
-                val direct = sendCommand(ControlPlane.CMD_SET, extras)
-                // 辅助回执：inout 时模块已写入 ack_*；缺失不视为失败（主判据在状态 provider）
-                if (extras.containsKey(ControlPlane.KEY_ACK_SUCCESS) &&
-                    !extras.getBoolean(ControlPlane.KEY_ACK_SUCCESS)
-                ) {
-                    throw IllegalStateException(
-                        "module rejected: ${extras.getString(ControlPlane.KEY_ACK_ERROR)}",
-                    )
+                    reply
                 }
                 // 主回执：状态 provider 确认
                 val st = direct ?: readStatus()
@@ -292,7 +299,12 @@ class XposedEngine(
                 }
             }
             if (r.isSuccess) {
-                log.log(rev, SimLogger.INFO, TAG, "published enabled=$enabled rev=$rev attempt=$attempt")
+                val nowMs = clock.elapsedRealtime()
+                if (enabled != lastLoggedEnabled || attempt > 0 || nowMs - lastPublishLogAtMs >= PUBLISH_LOG_INTERVAL_MS) {
+                    lastLoggedEnabled = enabled
+                    lastPublishLogAtMs = nowMs
+                    log.log(rev, SimLogger.INFO, TAG, "published enabled=$enabled rev=$rev attempt=$attempt")
+                }
                 if (enabled) lastPublished = cfg
                 return r
             }
@@ -374,8 +386,42 @@ class XposedEngine(
 
     companion object {
         private const val TAG = "XposedEngine"
+        private const val PUBLISH_LOG_INTERVAL_MS = 30_000L
         const val ENGINE_ID = "xposed"
         const val MIN_MODULE_VERSION = "0.3.1"
+        internal fun packPublishPayload(rev: Long, enabled: Boolean, cfg: SimConfig?): Map<String, Any> = buildMap {
+            put(ControlPlane.KEY_REVISION, rev)
+            put(ControlPlane.KEY_ENABLED, enabled)
+            if (cfg != null) {
+                put(ControlPlane.KEY_LAT, cfg.position.lat)
+                put(ControlPlane.KEY_LNG, cfg.position.lng)
+                put(ControlPlane.KEY_ALT, cfg.altitude)
+                put(ControlPlane.KEY_ACCURACY, cfg.accuracyM)
+                put(ControlPlane.KEY_SPEED, cfg.speedMps)
+                put(ControlPlane.KEY_BEARING, cfg.bearingDeg)
+                put(ControlPlane.KEY_SATellites, cfg.satellites)
+                put(ControlPlane.KEY_JITTER_ENABLED, cfg.jitterEnabled)
+                put(ControlPlane.KEY_JITTER_METERS, cfg.jitterMeters)
+                put(ControlPlane.KEY_REPORT_INTERVAL_MS, cfg.reportIntervalMs)
+                put(ControlPlane.KEY_REPORT_MOCK, cfg.reportMock)
+                put(ControlPlane.KEY_STEP_CADENCE, cfg.stepCadenceSpm)
+            }
+        }
+
+        private fun writePayloadToBundle(payload: Map<String, Any>): Bundle = Bundle().apply {
+            for ((key, value) in payload) {
+                when (value) {
+                    is Long -> putLong(key, value)
+                    is Boolean -> putBoolean(key, value)
+                    is Double -> putDouble(key, value)
+                    is Float -> putFloat(key, value)
+                    is Int -> putInt(key, value)
+                    is String -> putString(key, value)
+                    else -> error("Unsupported control-plane payload type for $key: ${value.javaClass.name}")
+                }
+            }
+        }
+
         internal fun moduleVersionSupported(version: String?): Boolean {
             val current = version?.split('.')?.map { it.toIntOrNull() ?: return false } ?: return false
             val minimum = listOf(0, 3, 1)

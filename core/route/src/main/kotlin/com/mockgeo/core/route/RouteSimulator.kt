@@ -56,6 +56,9 @@ class RouteSimulator(
 
     val progress: Double get() = traveled
 
+    /** PING_PONG 模式下当前是否处于返程段。 */
+    val isReturning: Boolean get() = direction < 0
+
     /** 当前所在位置。 */
     fun position(): LatLng {
         if (traveled <= 0.0) return segments.first().start

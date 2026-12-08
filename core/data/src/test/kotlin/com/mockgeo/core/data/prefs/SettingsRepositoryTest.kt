@@ -105,4 +105,47 @@ class SettingsRepositoryTest {
         assertThat(reopened.amapConsent).isFalse()
         assertThat(reopened.mapProvider).isEqualTo("osm")
     }
+
+    @Test fun `resetParametersToDefault restores simulation parameters atomically while keeping non parameter preferences`() = runTest {
+        val store = MemoryStore()
+        var writes = 0
+        val countingStore = object : DataStore<Preferences> {
+            override val data = store.data
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                writes++
+                return store.updateData(transform)
+            }
+        }
+        val repository = SettingsRepository(countingStore)
+        repository.setEngine("xposed")
+        repository.setTheme("dark")
+        repository.setRouteSpeed(15.0)
+        repository.setSineCurve(false)
+        repository.setAccuracy(25.0)
+        repository.setAltitude(1200.0)
+        repository.setSatellites(36)
+        repository.setInterval(200L)
+        repository.setNetworkProviderToo(true)
+        repository.setJitter(true, 12.0)
+        repository.setStepCadence(180)
+
+        writes = 0
+        repository.resetParametersToDefault()
+
+        assertThat(writes).isEqualTo(1)
+        val reset = repository.settings.first()
+        val defaults = AppSettings()
+        assertThat(reset.engineId).isEqualTo("xposed")
+        assertThat(reset.theme).isEqualTo("dark")
+        assertThat(reset.routeSpeedMps).isEqualTo(defaults.routeSpeedMps)
+        assertThat(reset.sineSpeedCurve).isEqualTo(defaults.sineSpeedCurve)
+        assertThat(reset.gpsAccuracyM).isEqualTo(defaults.gpsAccuracyM)
+        assertThat(reset.altitudeM).isEqualTo(defaults.altitudeM)
+        assertThat(reset.satellites).isEqualTo(defaults.satellites)
+        assertThat(reset.simIntervalMs).isEqualTo(defaults.simIntervalMs)
+        assertThat(reset.networkProviderToo).isEqualTo(defaults.networkProviderToo)
+        assertThat(reset.jitterEnabled).isEqualTo(defaults.jitterEnabled)
+        assertThat(reset.jitterMeters).isEqualTo(defaults.jitterMeters)
+        assertThat(reset.stepCadenceSpm).isEqualTo(defaults.stepCadenceSpm)
+    }
 }

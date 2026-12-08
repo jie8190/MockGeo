@@ -30,5 +30,13 @@ internal class DeliveryBudget(val policy: RequestPolicy, private val createdAt: 
     fun ready(now: Long, distanceM: Float?): Boolean = !exhausted(now) &&
         (lastAt == null || now - lastAt!! >= policy.intervalMs) &&
         (distanceM == null || distanceM >= policy.minDistanceM)
+    /** Milliseconds until [ready] becomes true when blocked only by [RequestPolicy.intervalMs], or null otherwise. */
+    fun nextIntervalDelayMs(now: Long, distanceM: Float?): Long? {
+        if (exhausted(now)) return null
+        if (distanceM != null && distanceM < policy.minDistanceM) return null
+        val last = lastAt ?: return null
+        val remaining = policy.intervalMs - (now - last)
+        return if (remaining > 0L) remaining else null
+    }
     fun delivered(now: Long) { count++; lastAt = now }
 }

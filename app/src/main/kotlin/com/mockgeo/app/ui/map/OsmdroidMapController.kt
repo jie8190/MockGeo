@@ -1,15 +1,17 @@
 package com.mockgeo.app.ui.map
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.LinearInterpolator
+import androidx.core.graphics.drawable.toDrawable
 import com.mockgeo.core.model.LatLng
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapListener
@@ -47,8 +49,16 @@ class OsmdroidMapController(
     private var resumed = false
     private var draggingHandle = false
     private var touchActive = false
-    private var lastFollowAt = 0L
+    private val followThrottle = FollowCameraThrottle()
+    private val flushFollowRunnable = Runnable { flushPendingFollow() }
     private var cameraCommand = 0L
+    private var simMarkerRenderedPos: LatLng? = null
+    private var simMarkerTargetPos: LatLng? = null
+    private var simMarkerRenderedBearing = 0f
+    private var simMarkerTargetBearing = 0f
+    private var simMarkerMoving = false
+    private var lastSimMarkerUpdateMs = 0L
+    private var simMarkerAnimator: ValueAnimator? = null
     private val tileMonitor = Runnable { updateTileStatus() }
     private val slowCheck = object : Runnable {
         override fun run() {
@@ -127,6 +137,7 @@ class OsmdroidMapController(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchActive = true; downX = event.x; downY = event.y; sent = false
+                    cancelPendingFollow()
                     cameraCommand++
                 }
                 MotionEvent.ACTION_UP -> touchActive = false
@@ -157,26 +168,90 @@ class OsmdroidMapController(
         }
     }
 
-    override fun moveTo(pos: LatLng, zoom: Double?, animate: Boolean) {
-        if (disposed || draggingHandle || touchActive) return
-        cameraCommand++
-        val now = SystemClock.elapsedRealtime()
-        if (following && zoom == null) {
-            if (now - lastFollowAt < 500) return
-            lastFollowAt = now
-        }
-        val current = _cameraPosition.value
-        if (current.distanceTo(pos) < 0.2 && zoom == null) return
-        zoom?.let { mapView.controller.setZoom(it.coerceIn(2.0, 19.0)) }
-        // Long jumps should not fetch all intermediate viewports. Follow updates
-        // also avoid stacking a one-second animator every simulation tick.
-        if (animate && !following && current.distanceTo(pos) < 5_000) {
-            mapView.controller.animateTo(pos.geo(), null, 250L)
-        } else mapView.controller.setCenter(pos.geo())
+    override fun userGesture() {
+        cancelPendingFollow()
+        super.userGesture()
     }
 
-    override fun setMarker(pos: LatLng?, tag: String) {
+    override fun setFollowMode(enabled: Boolean) {
+        if (!enabled) {
+            cancelPendingFollow()
+        } else if (!following) {
+            followThrottle.reset()
+            handler.removeCallbacks(flushFollowRunnable)
+        }
+        super.setFollowMode(enabled)
+    }
+
+    private fun cancelPendingFollow() {
+        followThrottle.cancelPending()
+        handler.removeCallbacks(flushFollowRunnable)
+    }
+
+    private fun flushPendingFollow() {
+        if (disposed || draggingHandle || touchActive || !following) {
+            followThrottle.cancelPending()
+            return
+        }
+        val pending = followThrottle.flushPending(SystemClock.elapsedRealtime()) ?: return
+        applyFollowCamera(pending.pos, pending.animate, pending.durationMs)
+    }
+
+    private fun applyFollowCamera(pos: LatLng, animate: Boolean, durationMs: Long) {
+        val distance = _cameraPosition.value.distanceTo(pos)
+        if (distance < 0.2) return
+        // Long jumps snap immediately to avoid fetching intermediate tile viewports.
+        if (animate && distance < 500) {
+            mapView.controller.animateTo(pos.geo(), null, durationMs)
+        } else {
+            mapView.controller.stopAnimation(false)
+            mapView.controller.setCenter(pos.geo())
+        }
+    }
+
+    override fun moveTo(pos: LatLng, zoom: Double?, animate: Boolean, minZoom: Double?, force: Boolean) {
+        if (disposed || draggingHandle || touchActive) return
+        val targetZoom = (zoom ?: minZoom?.takeIf { mapView.zoomLevelDouble < it })?.coerceIn(2.0, 19.0)
+        if (following && targetZoom == null && !force) {
+            if (_cameraPosition.value.distanceTo(pos) < 0.2) {
+                if (followThrottle.hasPending()) cancelPendingFollow()
+                return
+            }
+            when (val decision = followThrottle.submit(SystemClock.elapsedRealtime(), pos, animate)) {
+                is FollowCameraThrottle.Decision.ExecuteNow -> {
+                    handler.removeCallbacks(flushFollowRunnable)
+                    cameraCommand++
+                    applyFollowCamera(decision.pos, decision.animate, decision.durationMs)
+                }
+                is FollowCameraThrottle.Decision.Defer -> {
+                    handler.removeCallbacks(flushFollowRunnable)
+                    handler.postDelayed(flushFollowRunnable, decision.delayMs)
+                }
+            }
+            return
+        }
+        cancelPendingFollow()
+        cameraCommand++
+        val current = _cameraPosition.value
+        val distance = current.distanceTo(pos)
+        if (!force && distance < 0.2 && targetZoom == null) return
+        if (following) followThrottle.markDispatched(SystemClock.elapsedRealtime())
+        // Long jumps snap immediately to avoid fetching intermediate tile viewports.
+        if (animate && !following && distance < 5_000) {
+            mapView.controller.animateTo(pos.geo(), targetZoom, 260L)
+        } else {
+            mapView.controller.stopAnimation(false)
+            targetZoom?.let { mapView.controller.setZoom(it) }
+            mapView.controller.setCenter(pos.geo())
+        }
+    }
+
+    override fun setMarker(pos: LatLng?, tag: String, bearingDeg: Float?, moving: Boolean, speedMps: Double) {
         if (disposed) return
+        if (tag == "simulation") {
+            updateSimulationMarker(pos, bearingDeg, moving, speedMps)
+            return
+        }
         val old = markers[tag]
         if (pos == null) {
             old?.let { mapView.overlays.remove(it); it.onDetach(mapView) }
@@ -186,11 +261,109 @@ class OsmdroidMapController(
             val marker = Marker(mapView).apply {
                 position = pos.geo()
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                icon = BitmapDrawable(context.resources, MapMarkerIcons.pin(context, tag == "simulation"))
-                title = if (tag == "simulation") "当前模拟位置" else "选中位置"
+                icon = MapMarkerIcons.pin(context, false).toDrawable(context.resources)
+                title = "选中位置"
                 setPanToView(false)
             }
             markers[tag] = marker
+            mapView.overlays.add(marker)
+        }
+        mapView.invalidate()
+    }
+
+    private fun updateSimulationMarker(pos: LatLng?, bearingDeg: Float?, moving: Boolean, speedMps: Double) {
+        if (pos == null) {
+            cancelSimMarkerAnimation()
+            simMarkerRenderedPos = null
+            simMarkerTargetPos = null
+            simMarkerTargetBearing = 0f
+            simMarkerMoving = false
+            lastSimMarkerUpdateMs = 0L
+            markers.remove("simulation")?.let {
+                mapView.overlays.remove(it)
+                it.onDetach(mapView)
+            }
+            mapView.invalidate()
+            return
+        }
+        val targetBearing = MapMotion.normalizeBearingDeg(bearingDeg ?: simMarkerTargetBearing)
+        if (pos == simMarkerTargetPos &&
+            moving == simMarkerMoving &&
+            markers["simulation"] != null &&
+            (!moving || MapMotion.angularDeltaDeg(targetBearing, simMarkerTargetBearing) < 0.5f)
+        ) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = if (lastSimMarkerUpdateMs == 0L) 0L else (now - lastSimMarkerUpdateMs).coerceAtLeast(0L)
+        lastSimMarkerUpdateMs = now
+        val wasMoving = simMarkerMoving
+        val currentPos = simMarkerRenderedPos
+        val snap = MapMotion.shouldSnapMarker(currentPos, pos, speedMps, elapsed)
+        simMarkerTargetPos = pos
+        simMarkerTargetBearing = targetBearing
+
+        if (snap) {
+            cancelSimMarkerAnimation()
+            simMarkerRenderedPos = pos
+            simMarkerRenderedBearing = targetBearing
+            simMarkerMoving = moving
+            drawSimulationMarker(pos, targetBearing, moving)
+            return
+        }
+
+        val startPos = currentPos ?: pos
+        val startBearing = if (wasMoving) simMarkerRenderedBearing else targetBearing
+        val duration = MapMotion.markerAnimationMs(elapsed)
+        cancelSimMarkerAnimation()
+        simMarkerMoving = moving
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            this.duration = duration
+            interpolator = LinearInterpolator()
+            addUpdateListener { va ->
+                if (disposed) {
+                    va.cancel()
+                    return@addUpdateListener
+                }
+                val f = va.animatedValue as Float
+                val interpPos = MapMotion.interpolateLatLng(startPos, pos, f)
+                val interpBearing = MapMotion.interpolateBearingDeg(startBearing, targetBearing, f)
+                simMarkerRenderedPos = interpPos
+                simMarkerRenderedBearing = interpBearing
+                drawSimulationMarker(interpPos, interpBearing, simMarkerMoving)
+            }
+        }
+        simMarkerAnimator = anim
+        anim.start()
+    }
+
+    private fun cancelSimMarkerAnimation() {
+        simMarkerAnimator?.cancel()
+        simMarkerAnimator = null
+    }
+
+    private fun drawSimulationMarker(point: LatLng, bearingDeg: Float, moving: Boolean) {
+        val rotation = if (moving) MapMotion.counterClockwiseRotationForBearing(bearingDeg) else 0f
+        val existing = markers["simulation"]
+        if (existing != null) {
+            if (existing.relatedObject != moving) {
+                existing.icon = MapMarkerIcons.simulationPuck(context, moving).toDrawable(context.resources)
+                existing.relatedObject = moving
+            }
+            existing.position = point.geo()
+            existing.rotation = rotation
+        } else {
+            val marker = Marker(mapView).apply {
+                position = point.geo()
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                isFlat = true
+                this.rotation = rotation
+                icon = MapMarkerIcons.simulationPuck(context, moving).toDrawable(context.resources)
+                title = "当前模拟位置"
+                relatedObject = moving
+                setPanToView(false)
+            }
+            markers["simulation"] = marker
             mapView.overlays.add(marker)
         }
         mapView.invalidate()
@@ -238,8 +411,8 @@ class OsmdroidMapController(
             val handle = Marker(mapView).apply {
                 position = point.geo()
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = BitmapDrawable(context.resources, MapMarkerIcons.routePoint(context, index + 1,
-                    index == 0, index == handlePoints.lastIndex))
+                icon = MapMarkerIcons.routePoint(context, index + 1,
+                    index == 0, index == handlePoints.lastIndex).toDrawable(context.resources)
                 isDraggable = true
                 setPanToView(false)
                 setOnMarkerClickListener { _, _ -> _routeEdits.tryEmit(RouteMapEdit.Select(index)); true }
@@ -276,8 +449,8 @@ class OsmdroidMapController(
         }
     }
 
-    override fun zoomIn() { if (!disposed) { cameraCommand++; mapView.controller.zoomIn() } }
-    override fun zoomOut() { if (!disposed) { cameraCommand++; mapView.controller.zoomOut() } }
+    override fun zoomIn() { if (!disposed) { cancelPendingFollow(); cameraCommand++; mapView.controller.zoomIn() } }
+    override fun zoomOut() { if (!disposed) { cancelPendingFollow(); cameraCommand++; mapView.controller.zoomOut() } }
     override fun onResume() {
         if (disposed || resumed) return
         resumed = true
@@ -286,6 +459,13 @@ class OsmdroidMapController(
     }
     override fun onPause() {
         if (disposed) return
+        cancelPendingFollow()
+        cancelSimMarkerAnimation()
+        simMarkerTargetPos?.let { target ->
+            simMarkerRenderedPos = target
+            simMarkerRenderedBearing = simMarkerTargetBearing
+            drawSimulationMarker(target, simMarkerRenderedBearing, simMarkerMoving)
+        }
         cameraCommand++
         mapView.controller.stopAnimation(false)
         persistCamera()
@@ -314,6 +494,15 @@ class OsmdroidMapController(
     }
     override fun retry() {
         if (disposed) return
+        cancelPendingFollow()
+        cancelSimMarkerAnimation()
+        simMarkerTargetPos?.let { target ->
+            simMarkerRenderedPos = target
+            simMarkerRenderedBearing = simMarkerTargetBearing
+            drawSimulationMarker(target, simMarkerRenderedBearing, simMarkerMoving)
+        }
+        followThrottle.reset()
+        lastSimMarkerUpdateMs = 0L
         cameraCommand++
         touchActive = false
         cancelHandleDrag()
@@ -335,8 +524,8 @@ class OsmdroidMapController(
                 tileDownloadThreads = 2
                 tileDownloadMaxQueueSize = 40
                 tileFileSystemMaxQueueSize = 40
-                cacheMapTileCount = 48
-                cacheMapTileOvershoot = 16
+                cacheMapTileCount = 128
+                cacheMapTileOvershoot = 32
             }
             return MapView(context, OsmTileProvider(context, osmTileSource()))
         }

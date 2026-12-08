@@ -157,5 +157,5 @@ object StatusWriter {
         }
     }
 
-    const val MODULE_VERSION = "0.3.17"
+    const val MODULE_VERSION = "0.3.18"
 }

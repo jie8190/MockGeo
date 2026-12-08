@@ -219,6 +219,22 @@ class SettingsRepository internal constructor(private val store: DataStore<Prefe
         }
     }
 
+    suspend fun resetParametersToDefault() {
+        val defaults = AppSettings()
+        store.edit {
+            it[Keys.ROUTE_SPEED] = defaults.routeSpeedMps
+            it[Keys.SINE_CURVE] = defaults.sineSpeedCurve
+            it[Keys.ACCURACY] = defaults.gpsAccuracyM
+            it[Keys.ALTITUDE] = defaults.altitudeM
+            it[Keys.SATELLITES] = defaults.satellites
+            it[Keys.INTERVAL] = defaults.simIntervalMs
+            it[Keys.NETWORK_TOO] = defaults.networkProviderToo
+            it[Keys.JITTER_ON] = defaults.jitterEnabled
+            it[Keys.JITTER_M] = defaults.jitterMeters
+            it[Keys.CADENCE] = defaults.stepCadenceSpm
+        }
+    }
+
     fun exportJson(settings: AppSettings): String = SettingsJson.encode(settings)
 
     /** Validate the entire document before one atomic edit. Engine selection is never imported. */

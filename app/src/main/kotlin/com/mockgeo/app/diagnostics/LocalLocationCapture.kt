@@ -90,6 +90,7 @@ object LocalLocationCapture {
                         if (continuation.isActive) continuation.resume(null)
                     }
                     override fun onProviderEnabled(provider: String) {}
+                    @Suppress("OVERRIDE_DEPRECATION")
                     @Deprecated("Legacy Android callback")
                     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
                 }

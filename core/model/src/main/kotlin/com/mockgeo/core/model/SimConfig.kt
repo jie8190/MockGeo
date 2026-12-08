@@ -21,6 +21,7 @@ data class SimConfig(
     /** LSPosed output format only; official test providers always retain Android's mock flag. */
     val reportMock: Boolean = true,
     val stepCadenceSpm: Int = 0,
+    val reportIntervalMs: Long = 1000L,
 ) {
     init {
         require(accuracyM > 0f) { "accuracy must be > 0" }
@@ -28,6 +29,7 @@ data class SimConfig(
         require(jitterMeters >= 0.0) { "jitterMeters must be >= 0" }
         require(speedMps >= 0f) { "speed must be >= 0" }
         require(stepCadenceSpm in 0..300) { "step cadence must be 0..300" }
+        require(reportIntervalMs in 200L..5000L) { "report interval must be 200..5000" }
     }
 
     fun withPosition(position: LatLng, bearingDeg: Float? = null): SimConfig = copy(

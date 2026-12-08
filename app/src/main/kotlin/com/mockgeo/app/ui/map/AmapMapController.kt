@@ -1,5 +1,6 @@
 package com.mockgeo.app.ui.map
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
@@ -10,6 +11,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.amap.api.maps.AMap
@@ -46,12 +48,20 @@ class AmapMapController(private val context: Context) : BaseMapController() {
     private var draggingHandle = false
     private var touchActive = false
     private var startedAt = SystemClock.elapsedRealtime()
-    private var lastFollowAt = 0L
+    private val followThrottle = FollowCameraThrottle()
+    private val flushFollowRunnable = Runnable { flushPendingFollow() }
     private var cameraCommand = 0L
     private var wantedSatellite = false
     private var wantedDark = false
     private val markerPositions = linkedMapOf<String, LatLng>()
     private val markers = linkedMapOf<String, Marker>()
+    private var simMarkerRenderedPos: LatLng? = null
+    private var simMarkerTargetPos: LatLng? = null
+    private var simMarkerRenderedBearing = 0f
+    private var simMarkerTargetBearing = 0f
+    private var simMarkerMoving = false
+    private var lastSimMarkerUpdateMs = 0L
+    private var simMarkerAnimator: ValueAnimator? = null
     private val routePoints = mutableListOf<List<LatLng>>()
     private val lines = mutableListOf<Polyline>()
     private val handles = mutableListOf<Marker>()
@@ -149,7 +159,10 @@ class AmapMapController(private val context: Context) : BaseMapController() {
             _cameraPosition.value = initial.position
             map.moveCamera(CameraUpdateFactory.newLatLngZoom(initial.position.amap(), initial.zoom.toFloat()))
             setStyle(wantedSatellite, wantedDark)
-            markerPositions.forEach { (tag, point) -> drawMarker(point, tag) }
+            markerPositions.forEach { (tag, point) ->
+                if (tag == "simulation") drawSimulationMarker(point, simMarkerRenderedBearing, simMarkerMoving)
+                else drawMarker(point, tag)
+            }
             routePoints.forEach { drawRoute(it) }
             drawHandles()
             if (resumed) mapView.onResume()
@@ -183,6 +196,7 @@ class AmapMapController(private val context: Context) : BaseMapController() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchActive = true; downX = event.x; downY = event.y; emitted = false
+                    cancelPendingFollow()
                     cameraCommand++
                 }
                 MotionEvent.ACTION_UP -> touchActive = false
@@ -234,28 +248,191 @@ class AmapMapController(private val context: Context) : BaseMapController() {
         }
     }
 
-    override fun moveTo(pos: LatLng, zoom: Double?, animate: Boolean) {
-        if (disposed || draggingHandle || touchActive) return
-        val map = nativeMap ?: return
-        cameraCommand++
-        val now = SystemClock.elapsedRealtime()
-        if (following && zoom == null) {
-            if (now - lastFollowAt < 500) return
-            lastFollowAt = now
-        }
-        val distance = _cameraPosition.value.distanceTo(pos)
-        if (distance < 0.2 && zoom == null) return
-        val update = if (zoom == null) CameraUpdateFactory.newLatLng(pos.amap())
-            else CameraUpdateFactory.newLatLngZoom(pos.amap(), zoom.coerceIn(2.0, 20.0).toFloat())
-        map.stopAnimation()
-        if (animate && !following && distance < 5_000) map.animateCamera(update, 250L, null)
-        else map.moveCamera(update)
+    override fun userGesture() {
+        cancelPendingFollow()
+        super.userGesture()
     }
 
-    override fun setMarker(pos: LatLng?, tag: String) {
+    override fun setFollowMode(enabled: Boolean) {
+        if (!enabled) {
+            cancelPendingFollow()
+        } else if (!following) {
+            followThrottle.reset()
+            handler.removeCallbacks(flushFollowRunnable)
+        }
+        super.setFollowMode(enabled)
+    }
+
+    private fun cancelPendingFollow() {
+        followThrottle.cancelPending()
+        handler.removeCallbacks(flushFollowRunnable)
+    }
+
+    private fun flushPendingFollow() {
+        if (disposed || draggingHandle || touchActive || !following) {
+            followThrottle.cancelPending()
+            return
+        }
+        val pending = followThrottle.flushPending(SystemClock.elapsedRealtime()) ?: return
+        applyFollowCamera(pending.pos, pending.animate, pending.durationMs)
+    }
+
+    private fun applyFollowCamera(pos: LatLng, animate: Boolean, durationMs: Long) {
+        val map = nativeMap ?: return
+        val distance = _cameraPosition.value.distanceTo(pos)
+        if (distance < 0.2) return
+        val update = CameraUpdateFactory.newLatLng(pos.amap())
+        if (animate && distance < 500) {
+            map.animateCamera(update, durationMs, null)
+        } else {
+            map.stopAnimation()
+            map.moveCamera(update)
+        }
+    }
+
+    override fun moveTo(pos: LatLng, zoom: Double?, animate: Boolean, minZoom: Double?, force: Boolean) {
+        if (disposed || draggingHandle || touchActive) return
+        val map = nativeMap ?: return
+        val currentZoom = map.cameraPosition?.zoom?.toDouble() ?: 14.0
+        val targetZoom = (zoom ?: minZoom?.takeIf { currentZoom < it })?.coerceIn(2.0, 20.0)
+        if (following && targetZoom == null && !force) {
+            if (_cameraPosition.value.distanceTo(pos) < 0.2) {
+                if (followThrottle.hasPending()) cancelPendingFollow()
+                return
+            }
+            when (val decision = followThrottle.submit(SystemClock.elapsedRealtime(), pos, animate)) {
+                is FollowCameraThrottle.Decision.ExecuteNow -> {
+                    handler.removeCallbacks(flushFollowRunnable)
+                    cameraCommand++
+                    applyFollowCamera(decision.pos, decision.animate, decision.durationMs)
+                }
+                is FollowCameraThrottle.Decision.Defer -> {
+                    handler.removeCallbacks(flushFollowRunnable)
+                    handler.postDelayed(flushFollowRunnable, decision.delayMs)
+                }
+            }
+            return
+        }
+        cancelPendingFollow()
+        cameraCommand++
+        val distance = _cameraPosition.value.distanceTo(pos)
+        if (!force && distance < 0.2 && targetZoom == null) return
+        if (following) followThrottle.markDispatched(SystemClock.elapsedRealtime())
+        val update = if (targetZoom == null) CameraUpdateFactory.newLatLng(pos.amap())
+            else CameraUpdateFactory.newLatLngZoom(pos.amap(), targetZoom.toFloat())
+        if (animate && !following && distance < 5_000) {
+            map.animateCamera(update, 260L, null)
+        } else {
+            map.stopAnimation()
+            map.moveCamera(update)
+        }
+    }
+
+    override fun setMarker(pos: LatLng?, tag: String, bearingDeg: Float?, moving: Boolean, speedMps: Double) {
         if (disposed) return
+        if (tag == "simulation") {
+            updateSimulationMarker(pos, bearingDeg, moving, speedMps)
+            return
+        }
         if (pos == null) { markerPositions.remove(tag); markers.remove(tag)?.remove() }
         else { markerPositions[tag] = pos; drawMarker(pos, tag) }
+    }
+
+    private fun updateSimulationMarker(pos: LatLng?, bearingDeg: Float?, moving: Boolean, speedMps: Double) {
+        if (pos == null) {
+            cancelSimMarkerAnimation()
+            simMarkerRenderedPos = null
+            simMarkerTargetPos = null
+            simMarkerTargetBearing = 0f
+            simMarkerMoving = false
+            lastSimMarkerUpdateMs = 0L
+            markerPositions.remove("simulation")
+            markers.remove("simulation")?.remove()
+            return
+        }
+        val targetBearing = MapMotion.normalizeBearingDeg(bearingDeg ?: simMarkerTargetBearing)
+        if (pos == simMarkerTargetPos &&
+            moving == simMarkerMoving &&
+            markers["simulation"] != null &&
+            (!moving || MapMotion.angularDeltaDeg(targetBearing, simMarkerTargetBearing) < 0.5f)
+        ) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = if (lastSimMarkerUpdateMs == 0L) 0L else (now - lastSimMarkerUpdateMs).coerceAtLeast(0L)
+        lastSimMarkerUpdateMs = now
+        val wasMoving = simMarkerMoving
+        val currentPos = simMarkerRenderedPos
+        val snap = MapMotion.shouldSnapMarker(currentPos, pos, speedMps, elapsed)
+        markerPositions["simulation"] = pos
+        simMarkerTargetPos = pos
+        simMarkerTargetBearing = targetBearing
+
+        if (snap) {
+            cancelSimMarkerAnimation()
+            simMarkerRenderedPos = pos
+            simMarkerRenderedBearing = targetBearing
+            simMarkerMoving = moving
+            drawSimulationMarker(pos, targetBearing, moving)
+            return
+        }
+
+        val startPos = currentPos ?: pos
+        val startBearing = if (wasMoving) simMarkerRenderedBearing else targetBearing
+        val duration = MapMotion.markerAnimationMs(elapsed)
+        cancelSimMarkerAnimation()
+        simMarkerMoving = moving
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            this.duration = duration
+            interpolator = LinearInterpolator()
+            addUpdateListener { va ->
+                if (disposed) {
+                    va.cancel()
+                    return@addUpdateListener
+                }
+                val f = va.animatedValue as Float
+                val interpPos = MapMotion.interpolateLatLng(startPos, pos, f)
+                val interpBearing = MapMotion.interpolateBearingDeg(startBearing, targetBearing, f)
+                simMarkerRenderedPos = interpPos
+                simMarkerRenderedBearing = interpBearing
+                drawSimulationMarker(interpPos, interpBearing, simMarkerMoving)
+            }
+        }
+        simMarkerAnimator = anim
+        anim.start()
+    }
+
+    private fun cancelSimMarkerAnimation() {
+        simMarkerAnimator?.cancel()
+        simMarkerAnimator = null
+    }
+
+    private fun drawSimulationMarker(point: LatLng, bearingDeg: Float, moving: Boolean) {
+        val map = nativeMap ?: return
+        val cameraBearing = map.cameraPosition?.bearing ?: 0f
+        val rotateAngle = if (moving) MapMotion.counterClockwiseRotationForBearing(bearingDeg, cameraBearing) else 0f
+        val existing = markers["simulation"]
+        if (existing != null) {
+            if (existing.getObject() != moving) {
+                existing.setIcon(BitmapDescriptorFactory.fromBitmap(MapMarkerIcons.simulationPuck(context, moving)))
+                existing.setObject(moving)
+            }
+            existing.position = point.amap()
+            existing.rotateAngle = rotateAngle
+        } else {
+            map.addMarker(
+                MarkerOptions()
+                    .position(point.amap())
+                    .anchor(0.5f, 0.5f)
+                    .setFlat(true)
+                    .rotateAngle(rotateAngle)
+                    .zIndex(6f)
+                    .icon(BitmapDescriptorFactory.fromBitmap(MapMarkerIcons.simulationPuck(context, moving))),
+            )?.let {
+                it.setObject(moving)
+                markers["simulation"] = it
+            }
+        }
     }
 
     private fun drawMarker(point: LatLng, tag: String) {
@@ -263,7 +440,7 @@ class AmapMapController(private val context: Context) : BaseMapController() {
         val marker = markers[tag]
         if (marker != null) marker.position = point.amap()
         else map.addMarker(MarkerOptions().position(point.amap()).anchor(0.5f, 1f).zIndex(5f)
-            .icon(BitmapDescriptorFactory.fromBitmap(MapMarkerIcons.pin(context, tag == "simulation"))))
+            .icon(BitmapDescriptorFactory.fromBitmap(MapMarkerIcons.pin(context, false))))
             ?.let { markers[tag] = it }
     }
 
@@ -318,8 +495,8 @@ class AmapMapController(private val context: Context) : BaseMapController() {
         }
     }
 
-    override fun zoomIn() { cameraCommand++; nativeMap?.animateCamera(CameraUpdateFactory.zoomIn()) }
-    override fun zoomOut() { cameraCommand++; nativeMap?.animateCamera(CameraUpdateFactory.zoomOut()) }
+    override fun zoomIn() { cancelPendingFollow(); cameraCommand++; nativeMap?.animateCamera(CameraUpdateFactory.zoomIn()) }
+    override fun zoomOut() { cancelPendingFollow(); cameraCommand++; nativeMap?.animateCamera(CameraUpdateFactory.zoomOut()) }
     override fun setStyle(satellite: Boolean, dark: Boolean) {
         wantedSatellite = satellite; wantedDark = dark
         nativeMap?.mapType = when { satellite -> AMap.MAP_TYPE_SATELLITE; dark -> AMap.MAP_TYPE_NIGHT; else -> AMap.MAP_TYPE_NORMAL }
@@ -331,6 +508,13 @@ class AmapMapController(private val context: Context) : BaseMapController() {
     }
     override fun onPause() {
         if (disposed) return
+        cancelPendingFollow()
+        cancelSimMarkerAnimation()
+        simMarkerTargetPos?.let { target ->
+            simMarkerRenderedPos = target
+            simMarkerRenderedBearing = simMarkerTargetBearing
+            drawSimulationMarker(target, simMarkerRenderedBearing, simMarkerMoving)
+        }
         cameraCommand++
         handler.removeCallbacks(saveCamera)
         persistCamera()
@@ -351,12 +535,19 @@ class AmapMapController(private val context: Context) : BaseMapController() {
     }
     override fun retry() {
         if (disposed) return
+        cancelPendingFollow()
+        cancelSimMarkerAnimation()
+        simMarkerTargetPos?.let { target ->
+            simMarkerRenderedPos = target
+            simMarkerRenderedBearing = simMarkerTargetBearing
+        }
         handler.removeCallbacks(saveCamera)
         persistCamera()
         handler.removeCallbacks(loadTimeout)
         touchActive = false
         draggingHandle = false
-        lastFollowAt = 0L
+        followThrottle.reset()
+        lastSimMarkerUpdateMs = 0L
         releaseNativeView()
         markers.clear(); handles.clear(); lines.clear()
         initialize()

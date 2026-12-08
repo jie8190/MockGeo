@@ -73,12 +73,27 @@ class JitterWalker(
 
 /** 摇杆推进器：把归一化向量 + 速度换算成逐帧位移。松开后速度渐降。 */
 class JoystickMover(
-    private val speedMps: Double,
+    speedMps: Double,
     /** 松开后的减速时间常数（秒）；0 = 立即停。 */
     private val decaySeconds: Double = 0.5,
 ) {
+    private var maxSpeedMps = speedMps.also {
+        require(it.isFinite() && it >= 0.0) { "speed must be finite and >= 0" }
+    }
     private var currentSpeed = 0.0
     private var lastBearing = 0.0
+
+    /** 运行中平滑调速：保留当前朝向与惯性，不重置推进器状态。 */
+    fun updateSpeed(speedMps: Double) {
+        require(speedMps.isFinite() && speedMps >= 0.0) { "speed must be finite and >= 0" }
+        maxSpeedMps = speedMps
+        if (currentSpeed > maxSpeedMps) currentSpeed = maxSpeedMps
+    }
+
+    /** 瞬移或重置起点时清除残留速度，避免继续沿旧方向滑行。 */
+    fun resetVelocity() {
+        currentSpeed = 0.0
+    }
 
     /**
      * 推进一帧。vector 非空时按其方位角全速（×幅值）移动；
@@ -100,7 +115,7 @@ class JoystickMover(
             return from.destination(lastBearing, currentSpeed * dt)
         }
         lastBearing = vector.toBearingDeg().toDouble()
-        currentSpeed = speedMps * vector.magnitude.toDouble()
+        currentSpeed = maxSpeedMps * vector.magnitude.toDouble()
         return from.destination(lastBearing, currentSpeed * dt)
     }
 

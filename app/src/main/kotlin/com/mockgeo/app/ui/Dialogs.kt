@@ -14,23 +14,36 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
 import com.mockgeo.core.model.CheckResult
+import com.mockgeo.core.model.CoordinateInputParser
 import com.mockgeo.core.model.EngineState
 import com.mockgeo.core.model.LatLng
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -54,12 +67,25 @@ internal fun CoordinateDialog(current: LatLng?, onDismiss: () -> Unit, title: St
             }
         } else null
     }
+    val applyParsed: (CoordinateInputParser.Parsed) -> Unit = { parsed ->
+        lat = "%.6f".format(java.util.Locale.US, parsed.lat)
+        lng = "%.6f".format(java.util.Locale.US, parsed.lng)
+        parsed.detectedCoordSys?.let { coordSys = it }
+        val sysNote = when (parsed.detectedCoordSys) {
+            "gcj02" -> "并自动切换为高德/腾讯 (GCJ-02)"
+            "bd09" -> "并自动切换为百度 (BD-09)"
+            "wgs84" -> "（WGS 84）"
+            else -> ""
+        }
+        pasteHint = if (parsed.swappedOrder) "已自动按「经度,纬度」识别填入$sysNote"
+        else "已自动识别填入坐标$sysNote"
+    }
     AlertDialog(onDismissRequest = onDismiss,
         icon = { Icon(Icons.Default.MyLocation, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("选择来源坐标系（高德/百度拾取器复制的坐标将自动反算为标准 WGS 84）：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("选择来源坐标系（支持经纬度、度分秒、高德/百度/Google 地图链接，自动反算为 WGS 84）：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("wgs84" to "WGS 84", "gcj02" to "高德/腾讯", "bd09" to "百度 BD-09").forEach { (id, label) ->
                         FilterChip(selected = coordSys == id, onClick = { coordSys = id }, label = { Text(label, style = MaterialTheme.typography.labelSmall) })
@@ -69,14 +95,9 @@ internal fun CoordinateDialog(current: LatLng?, onDismiss: () -> Unit, title: St
                     OutlinedButton(
                         onClick = {
                             val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                            val parsed = com.mockgeo.app.geo.AmapKeyStore.parseCoordinateText(text)
-                            if (parsed != null) {
-                                lat = "%.6f".format(java.util.Locale.US, parsed.first)
-                                lng = "%.6f".format(java.util.Locale.US, parsed.second)
-                                pasteHint = if (parsed.third) "已自动按「经度,纬度」识别并填入" else "已从剪贴板填入坐标"
-                            } else {
-                                pasteHint = "剪贴板中未识别到有效经纬度数字"
-                            }
+                            val parsed = com.mockgeo.app.geo.AmapKeyStore.parseCoordinate(text)
+                            if (parsed != null) applyParsed(parsed)
+                            else pasteHint = "剪贴板中未识别到有效经纬度"
                         },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -100,10 +121,16 @@ internal fun CoordinateDialog(current: LatLng?, onDismiss: () -> Unit, title: St
                     }
                 }
                 pasteHint?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
-                OutlinedTextField(lat, { lat = it }, Modifier.fillMaxWidth(), label = { Text("纬度 (Lat)") }, placeholder = { Text("例如 39.904200") },
+                OutlinedTextField(lat, { input ->
+                    val parsed = if (input.trim().toDoubleOrNull() == null) com.mockgeo.app.geo.AmapKeyStore.parseCoordinate(input) else null
+                    if (parsed != null) applyParsed(parsed) else lat = input
+                }, Modifier.fillMaxWidth(), label = { Text("纬度 (Lat)") }, placeholder = { Text("例如 39.904200，或直接粘贴整段坐标") },
                     supportingText = { Text("−90 ～ 90，北纬为正") }, singleLine = true,
                     isError = lat.isNotBlank() && !latValid, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text))
-                OutlinedTextField(lng, { lng = it }, Modifier.fillMaxWidth(), label = { Text("经度 (Lng)") }, placeholder = { Text("例如 116.407400") },
+                OutlinedTextField(lng, { input ->
+                    val parsed = if (input.trim().toDoubleOrNull() == null) com.mockgeo.app.geo.AmapKeyStore.parseCoordinate(input) else null
+                    if (parsed != null) applyParsed(parsed) else lng = input
+                }, Modifier.fillMaxWidth(), label = { Text("经度 (Lng)") }, placeholder = { Text("例如 116.407400，或直接粘贴整段坐标") },
                     supportingText = { Text("−180 ～ 180，东经为正") }, singleLine = true,
                     isError = lng.isNotBlank() && !lngValid, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text))
                 if (coordSys != "wgs84" && convertedWgs84 != null) {
@@ -139,9 +166,10 @@ internal fun ConfirmDialog(title: String, message: String, action: String, onDis
 @Composable
 fun SettingsDialog(vm: HomeViewModel, onDismiss: () -> Unit) {
     val settings by vm.settings.collectAsState()
-    val sim by vm.sim.collectAsState()
+    val idle by remember(vm) {
+        vm.sim.map { it.engineState == EngineState.Idle }.distinctUntilChanged()
+    }.collectAsState(initial = true)
     val message by vm.message.collectAsState()
-    val idle = sim.engineState == EngineState.Idle
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri?.let { vm.exportSettings(it)?.let(vm::postMessage) }
     }
@@ -186,8 +214,16 @@ fun SettingsDialog(vm: HomeViewModel, onDismiss: () -> Unit) {
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (settings.engineId == "xposed") {
-                        SettingSlider("模拟步频", if (settings.stepCadenceSpm == 0) "不指定" else "${settings.stepCadenceSpm} 步/分钟",
-                            settings.stepCadenceSpm.toFloat(), 0f..300f, defaultValue = 0f, unit = "步/分钟") { vm.setStepCadence(it.toInt()) }
+                        SettingSlider(
+                            title = "模拟步频",
+                            value = settings.stepCadenceSpm.toFloat(),
+                            range = 0f..300f,
+                            formatValue = { v -> if (v.roundToInt() == 0) "不指定" else "${v.roundToInt()} 步/分钟" },
+                            defaultValue = 0f,
+                            unit = "步/分钟",
+                            integerOnly = true,
+                            presets = listOf("不指定" to 0f, "健走 120" to 120f, "跑步 180" to 180f),
+                        ) { vm.setStepCadence(it.roundToInt()) }
                     } else Text("模拟步频仅支持 LSPosed 模式", style = MaterialTheme.typography.titleSmall)
                     Text("需模块 0.3.16 及应用作用域，移动时作用于传感器回调；0 为保留默认运动波形、不覆盖计步回调。依赖系统传感器事件，不修改运动平台记录，也不保证第三方计步结果。", style = MaterialTheme.typography.bodySmall)
                 }
@@ -212,7 +248,15 @@ fun SettingsDialog(vm: HomeViewModel, onDismiss: () -> Unit) {
                     HorizontalDivider()
                     SwitchRow("模拟时保持屏幕常亮", "防止路线移动或摇杆操作时手机自动锁屏", settings.screenKeepOn) { vm.setScreenKeepOn(it) }
                     HorizontalDivider()
-                    SettingSlider("历史记录上限", "${settings.historyLimit} 条", settings.historyLimit.toFloat(), 10f..1000f, defaultValue = 100f, unit = "条") { vm.setHistoryLimit(it.toInt()) }
+                    SettingSlider(
+                        title = "历史记录上限",
+                        value = settings.historyLimit.toFloat(),
+                        range = 10f..1000f,
+                        formatValue = { "${it.roundToInt()} 条" },
+                        defaultValue = 100f,
+                        unit = "条",
+                        integerOnly = true,
+                    ) { vm.setHistoryLimit(it.roundToInt()) }
                 }
             }
             SectionLabel("数据备份与恢复")
@@ -256,15 +300,19 @@ fun DiagnosticsDialog(vm: HomeViewModel, onDismiss: () -> Unit) {
     val sim by vm.sim.collectAsState()
     val checks by vm.checks.collectAsState()
     val message by vm.message.collectAsState()
-    var logs by remember { mutableStateOf(vm.diagnostics()) }
+    var logs by remember { mutableStateOf<List<String>>(emptyList()) }
     var refreshed by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val scope = rememberCoroutineScope()
     val onCheck = rememberPermissionAction(vm)
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         uri?.let { vm.exportDiagnostics(it)?.let(vm::postMessage) }
     }
     LaunchedEffect(Unit) {
         vm.refreshChecks()
-        while (true) { logs = vm.diagnostics(); delay(1500) }
+        while (true) {
+            logs = withContext(Dispatchers.IO) { vm.diagnostics() }
+            delay(1500)
+        }
     }
     FullPageDialog("运行状态", onDismiss) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -285,7 +333,9 @@ fun DiagnosticsDialog(vm: HomeViewModel, onDismiss: () -> Unit) {
                             is EngineState.Running -> if (sim.paused) "路线已暂停 · 位置保持中" else "位置模拟运行中"
                             is EngineState.Failed -> "需要完成一项设置"
                         }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        sim.currentPosition?.let { Text("当前模拟坐标：${coordinates(it)}", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall) }
+                        if (sim.engineState is EngineState.Running || sim.engineState is EngineState.Stopping) {
+                            sim.currentPosition?.let { Text("当前模拟坐标：${coordinates(it)}", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall) }
+                        }
                         (sim.engineState as? EngineState.Failed)?.let { Text(errorLabel(it), Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     }
                 }
@@ -293,7 +343,11 @@ fun DiagnosticsDialog(vm: HomeViewModel, onDismiss: () -> Unit) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 SectionLabel("运行环境")
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { vm.refreshChecks(); logs = vm.diagnostics(); refreshed = System.currentTimeMillis() }) { Icon(Icons.Default.Refresh, null, Modifier.size(17.dp)); Text("重新检查") }
+                TextButton(onClick = {
+                    vm.refreshChecks()
+                    refreshed = System.currentTimeMillis()
+                    scope.launch { logs = withContext(Dispatchers.IO) { vm.diagnostics() } }
+                }) { Icon(Icons.Default.Refresh, null, Modifier.size(17.dp)); Text("重新检查") }
             }
             BackgroundRunGuide(vm)
             checks.forEach { check ->
@@ -330,10 +384,20 @@ fun DiagnosticsDialog(vm: HomeViewModel, onDismiss: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FullPageDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            SideEffect {
+                val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+            }
+        }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Scaffold(topBar = { TopAppBar(title = { Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Default.ArrowBack, "返回地图") } }) }) { padding ->
+                navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回地图") } }) }) { padding ->
                 Box(Modifier.padding(padding).fillMaxSize()) { content() }
             }
         }
@@ -351,14 +415,14 @@ internal fun rememberPermissionAction(vm: HomeViewModel): (CheckResult) -> Unit 
     return { check ->
         val intent = when (check.actionKey) {
             "DEV_OPTIONS" -> Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-            "OVERLAY" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-            "APP_DETAILS" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+            "OVERLAY" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
+            "APP_DETAILS" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
             "BATTERY" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             else -> null
         }
         when {
             intent != null -> runCatching { settingsLauncher.launch(intent) }.onFailure {
-                runCatching { settingsLauncher.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
+                runCatching { settingsLauncher.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }
                     .onFailure { vm.postMessage("请手动打开系统设置，查看应用权限") }
             }
             check.actionKey == "PERMISSION" -> {
@@ -372,6 +436,10 @@ internal fun rememberPermissionAction(vm: HomeViewModel): (CheckResult) -> Unit 
 
 @Composable
 internal fun InlineMessage(message: String, onDismiss: () -> Unit) {
+    LaunchedEffect(message) {
+        delay(3_500)
+        onDismiss()
+    }
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {

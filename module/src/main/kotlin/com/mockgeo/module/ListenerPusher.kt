@@ -3,7 +3,9 @@ package com.mockgeo.module
 import android.location.Location
 import android.location.LocationManager
 import android.os.IBinder
+import com.mockgeo.core.model.LatLng
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /**
  * 监听器注册表 + 推送线程（对应 2.1.4 的 xq0+st、HLocation 的 a2）。
@@ -20,6 +22,11 @@ import java.util.concurrent.ConcurrentHashMap
 object ListenerPusher {
 
     private const val MAX_FAILURES = 5
+    private const val WAKE_DISTANCE_THRESHOLD_M = 1.0
+    private const val MOVING_SPEED_THRESHOLD_MPS = 0.05f
+    private const val WAKE_SPEED_DELTA_MPS = 0.5f
+    private const val WAKE_BEARING_DELTA_DEG = 15f
+    private const val MIN_BUDGET_RETRY_MS = 50L
 
     private data class Entry(
         val listener: Any,
@@ -36,6 +43,14 @@ object ListenerPusher {
 
     @Volatile
     private var pusherThread: Thread? = null
+
+    private val sleepLock = Object()
+    @Volatile
+    private var wakeGeneration = 0L
+    private var lastConfig: ModuleConfig? = null
+
+    @Volatile
+    internal var pushObserverForTest: ((ModuleConfig) -> Unit)? = null
 
     private val iLocationListenerClass: Class<*>? by lazy {
         runCatching { Class.forName("android.location.ILocationListener") }.getOrNull()
@@ -84,15 +99,69 @@ object ListenerPusher {
         return null
     }
 
-    /** 配置变化（命令应用后调用）：确保线程在跑。 */
+    /** 判断配置变更是否需要立刻唤醒休眠中的推送线程（瞬移、摇杆起步、提速缩短周期、显著转向等）。 */
+    internal fun shouldWakeImmediately(previous: ModuleConfig?, next: ModuleConfig): Boolean {
+        if (!next.enabled) return false
+        if (previous == null || !previous.enabled) return true
+        if (next.reportIntervalMs < previous.reportIntervalMs) return true
+        val moved = LatLng(previous.lat, previous.lng).distanceTo(LatLng(next.lat, next.lng))
+        if (moved >= WAKE_DISTANCE_THRESHOLD_M) return true
+        val wasMoving = previous.speedMps >= MOVING_SPEED_THRESHOLD_MPS
+        val nowMoving = next.speedMps >= MOVING_SPEED_THRESHOLD_MPS
+        if (wasMoving != nowMoving) return true
+        if (abs(next.speedMps - previous.speedMps) >= WAKE_SPEED_DELTA_MPS) return true
+        if (nowMoving && angularDeltaDeg(previous.bearingDeg, next.bearingDeg) >= WAKE_BEARING_DELTA_DEG) return true
+        return false
+    }
+
+    internal fun computeNextSleepMs(reportIntervalMs: Long, earliestDeferredBudgetMs: Long?): Long {
+        val base = reportIntervalMs.coerceIn(200L, 1000L)
+        val deferred = earliestDeferredBudgetMs?.coerceAtLeast(MIN_BUDGET_RETRY_MS) ?: return base
+        return minOf(base, deferred)
+    }
+
+    private fun angularDeltaDeg(fromDeg: Float, toDeg: Float): Float =
+        abs((((toDeg - fromDeg) % 360f) + 540f) % 360f - 180f)
+
+    /** 配置变化（命令应用后调用）：确保线程在跑，并在显著变更时立刻唤醒休眠中的推送线程。 */
     fun onConfigChanged(cfg: ModuleConfig) {
         if (cfg.enabled) {
+            synchronized(sleepLock) {
+                val previous = lastConfig
+                lastConfig = cfg
+                if (shouldWakeImmediately(previous, cfg)) {
+                    wakeGeneration++
+                    sleepLock.notifyAll()
+                }
+            }
             startIfNeeded()
         } else {
-            pusherThread?.interrupt()
+            synchronized(sleepLock) {
+                lastConfig = null
+                wakeGeneration++
+                sleepLock.notifyAll()
+            }
+            val threadToStop = synchronized(this) {
+                if (!ModuleConfig.snapshot().enabled) pusherThread else null
+            }
+            threadToStop?.interrupt()
             GnssPusher.onStopped()
             // Subscriptions belong to clients; STOP suspends synthesis, not their real subscriptions.
         }
+    }
+
+    internal fun stopAndResetForTest() {
+        val thread = pusherThread
+        ModuleConfig.resetForTest()
+        synchronized(sleepLock) {
+            lastConfig = null
+            wakeGeneration++
+            sleepLock.notifyAll()
+        }
+        thread?.interrupt()
+        thread?.join(1_000L)
+        pushObserverForTest = null
+        registry.clear()
     }
 
     @Synchronized
@@ -109,16 +178,34 @@ object ListenerPusher {
         ModuleLog.d("pusher started")
         try {
             while (!Thread.currentThread().isInterrupted) {
+                val seenGeneration = synchronized(sleepLock) { wakeGeneration }
                 val cfg = ModuleConfig.snapshot()
                 if (!cfg.enabled) break
-                try { pushOnce(cfg) } catch (t: Throwable) { ModuleLog.w("push cycle failed", t) }
-                Thread.sleep(cfg.reportIntervalMs.coerceIn(200L, 1000L))
+                val deferredDelayMs = try {
+                    pushOnce(cfg)
+                } catch (t: Throwable) {
+                    ModuleLog.w("push cycle failed", t)
+                    null
+                }
+                val sleepMs = computeNextSleepMs(cfg.reportIntervalMs, deferredDelayMs)
+                synchronized(sleepLock) {
+                    if (wakeGeneration == seenGeneration && !Thread.currentThread().isInterrupted) {
+                        if (!ModuleConfig.snapshot().enabled) break
+                        sleepLock.wait(sleepMs)
+                    }
+                }
             }
         } catch (_: InterruptedException) {
             // Stop wakes the thread immediately.
         } finally {
             val finalConfig = ModuleConfig.snapshot()
-            if (!finalConfig.enabled) { GnssPusher.onStopped(); StatusWriter.publishScopeState(finalConfig) }
+            if (!finalConfig.enabled) {
+                synchronized(sleepLock) {
+                    if (!ModuleConfig.snapshot().enabled) lastConfig = null
+                }
+                GnssPusher.onStopped()
+                StatusWriter.publishScopeState(finalConfig)
+            }
             synchronized(this) {
                 if (pusherThread === Thread.currentThread()) pusherThread = null
                 // A new start may have raced with the retiring thread.
@@ -128,7 +215,8 @@ object ListenerPusher {
         }
     }
 
-    private fun pushOnce(cfg: ModuleConfig) {
+    private fun pushOnce(cfg: ModuleConfig): Long? {
+        pushObserverForTest?.invoke(cfg)
         // GNSS/NMEA 监听器推送（system_server 侧，覆盖所有 App）
         runCatching { GnssPusher.pushOnce(cfg) }
             .onFailure { ModuleLog.w("gnss push cycle failed", it) }
@@ -136,20 +224,27 @@ object ListenerPusher {
         if (registry.isEmpty()) {
             runCatching { PendingIntentPusher.pushOnce(cfg) }
                 .onFailure { ModuleLog.w("pending push cycle failed", it) }
-            return
+            return null
         }
+        var earliestDeferredMs: Long? = null
         val locations = mutableMapOf<String, Location>()
         val it = registry.entries.iterator()
         while (it.hasNext()) {
             val current = ModuleConfig.snapshot()
-            if (!current.enabled) return
+            if (!current.enabled) return null
             val item = it.next()
             val e = item.value
             if (LocationDelivery.config(e.ownerUid) == null) continue
             val now = android.os.SystemClock.elapsedRealtime()
             if (e.budget.exhausted(now)) { if (registry.remove(item.key, e)) e.onComplete(); continue }
             val loc = locations.getOrPut(e.provider) { FakeLocationFactory.create(e.provider, current) }
-            if (!e.budget.ready(now, e.lastLocation?.distanceTo(loc))) continue
+            val distanceM = e.lastLocation?.distanceTo(loc)
+            if (!e.budget.ready(now, distanceM)) {
+                e.budget.nextIntervalDelayMs(now, distanceM)?.let { delay ->
+                    earliestDeferredMs = if (earliestDeferredMs == null) delay else minOf(earliestDeferredMs!!, delay)
+                }
+                continue
+            }
             if (registry[item.key] !== e) continue
             val ok = runCatching { deliver(e.listener, loc) }.getOrDefault(false)
             if (ok) {
@@ -169,6 +264,7 @@ object ListenerPusher {
         // PendingIntent 订阅与监听器共用同一推送节奏
         runCatching { PendingIntentPusher.pushOnce(cfg) }
             .onFailure { ModuleLog.w("pending push cycle failed", it) }
+        return earliestDeferredMs
     }
 
     /** 反射多路径投递（2.1.4 xq0 的做法，收敛为两条主路径）。 */

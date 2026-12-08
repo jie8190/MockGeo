@@ -46,9 +46,12 @@ class RouteSimulatorTest {
     @Test
     fun `pingpong mode reverses at end`() {
         val sim = RouteSimulator(listOf(start, end), { 10.0 }, RouteMode.PING_PONG)
+        assertThat(sim.isReturning).isFalse()
         sim.advance(150.0) // 1500m → 到终点反向 500m
+        assertThat(sim.isReturning).isTrue()
         assertThat(sim.progress).isWithin(1.0).of(500.0)
         val pos = sim.advance(50.0) // 再反向 500m → 回起点
+        assertThat(sim.isReturning).isFalse()
         assertThat(sim.progress).isWithin(1.0).of(0.0)
         assertThat(start.distanceTo(pos)).isWithin(2.0).of(0.0)
     }

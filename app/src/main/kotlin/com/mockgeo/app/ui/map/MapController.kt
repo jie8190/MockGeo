@@ -31,8 +31,20 @@ interface MapController {
     val routeEdits: SharedFlow<RouteMapEdit>
     val cameraPosition: StateFlow<LatLng>
 
-    fun moveTo(pos: LatLng, zoom: Double? = null, animate: Boolean = true)
-    fun setMarker(pos: LatLng?, tag: String = "selection")
+    fun moveTo(
+        pos: LatLng,
+        zoom: Double? = null,
+        animate: Boolean = true,
+        minZoom: Double? = null,
+        force: Boolean = false,
+    )
+    fun setMarker(
+        pos: LatLng?,
+        tag: String = "selection",
+        bearingDeg: Float? = null,
+        moving: Boolean = false,
+        speedMps: Double = 0.0,
+    )
     fun addRouteOverlay(points: List<LatLng>)
     fun clearRouteOverlays()
     fun setRouteHandles(points: List<LatLng>, editing: Boolean)
@@ -63,7 +75,7 @@ abstract class BaseMapController : MapController {
     protected var following = false
 
     override fun setFollowMode(enabled: Boolean) { following = enabled }
-    protected fun userGesture() {
+    protected open fun userGesture() {
         following = false
         _gestureEvents.tryEmit(Unit)
     }

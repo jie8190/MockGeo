@@ -30,8 +30,8 @@ class MockGeoApp : Application() {
             userAgentValue = "MockGeo/${BuildConfig.VERSION_NAME} ($packageName; Android personal location testing app)"
             tileDownloadThreads = 2
             tileDownloadMaxQueueSize = 40
-            cacheMapTileCount = 48
-            cacheMapTileOvershoot = 16
+            cacheMapTileCount = 128
+            cacheMapTileOvershoot = 32
             osmdroidBasePath = getDir("osmdroid", MODE_PRIVATE)
             osmdroidTileCache = getDir("osmdroid_tiles", MODE_PRIVATE)
         }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.mockgeo.module"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.3.17"
+        versionCode = 21
+        versionName = "0.3.18"
     }
 
     compileOptions {

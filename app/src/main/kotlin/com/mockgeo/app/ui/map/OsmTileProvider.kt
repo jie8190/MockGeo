@@ -20,7 +20,11 @@ import java.net.URL
 // Share the semaphore across renderer recreation: retired in-flight downloads
 // and a newly retried provider must not each acquire an independent allowance.
 private val sharedOsmSource by lazy { XYTileSource("OSMFranceHOT", 0, 19, 256, ".png",
-    arrayOf("https://a.tile.openstreetmap.fr/hot/"),
+    arrayOf(
+        "https://a.tile.openstreetmap.fr/hot/",
+        "https://b.tile.openstreetmap.fr/hot/",
+        "https://c.tile.openstreetmap.fr/hot/",
+    ),
     "© OpenStreetMap contributors · HOT · OSM France",
     TileSourcePolicy(2, TileSourcePolicy.FLAG_NO_BULK or TileSourcePolicy.FLAG_NO_PREVENTIVE or
         TileSourcePolicy.FLAG_USER_AGENT_MEANINGFUL)) }
@@ -58,6 +62,7 @@ private class BoundedTileDownloader : TileDownloader() {
                 output.toByteArray()
             }
             val drawable = source.getDrawable(ByteArrayInputStream(bytes)) ?: return null
+            @Suppress("DEPRECATION")
             val expires = computeExpirationTime(connection.getHeaderField("Expires"),
                 connection.getHeaderField("Cache-Control"), System.currentTimeMillis())
             runCatching { cache?.saveFile(source, index, ByteArrayInputStream(bytes), expires) }

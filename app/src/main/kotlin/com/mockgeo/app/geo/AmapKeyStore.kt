@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import com.mockgeo.app.BuildConfig
+import com.mockgeo.core.model.CoordinateInputParser
 import com.mockgeo.core.model.LatLng
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,7 +72,7 @@ object AmapKeyStore {
 
         val md = MessageDigest.getInstance("SHA1")
         val digest = md.digest(certBytes)
-        digest.joinToString(":") { "%02X".format(it) }
+        digest.joinToString(":") { "%02X".format(java.util.Locale.ROOT, it) }
     }.getOrDefault("未知")
 
     // ==================== GCJ-02 / BD-09 -> WGS-84 Coordinate Conversion ====================
@@ -82,19 +83,33 @@ object AmapKeyStore {
 
     fun gcj02ToWgs84(gcjLat: Double, gcjLng: Double): LatLng {
         if (outOfChina(gcjLat, gcjLng)) return LatLng(gcjLat, gcjLng)
-        var dLat = transformLat(gcjLng - 105.0, gcjLat - 35.0)
-        var dLng = transformLng(gcjLng - 105.0, gcjLat - 35.0)
-        val radLat = gcjLat / 180.0 * PI
+        var estLat = gcjLat
+        var estLng = gcjLng
+        repeat(12) {
+            val projected = wgs84ToGcj02Unchecked(estLat, estLng)
+            val dLat = projected.lat - gcjLat
+            val dLng = projected.lng - gcjLng
+            if (abs(dLat) <= 1e-9 && abs(dLng) <= 1e-9) {
+                return LatLng(estLat.coerceIn(-90.0, 90.0), estLng.coerceIn(-180.0, 180.0))
+            }
+            estLat = (estLat - dLat).coerceIn(-90.0, 90.0)
+            estLng = (estLng - dLng).coerceIn(-180.0, 180.0)
+        }
+        return LatLng(estLat, estLng)
+    }
+
+    private fun wgs84ToGcj02Unchecked(wgsLat: Double, wgsLng: Double): LatLng {
+        var dLat = transformLat(wgsLng - 105.0, wgsLat - 35.0)
+        var dLng = transformLng(wgsLng - 105.0, wgsLat - 35.0)
+        val radLat = wgsLat / 180.0 * PI
         var magic = sin(radLat)
         magic = 1 - EE * magic * magic
         val sqrtMagic = sqrt(magic)
         dLat = (dLat * 180.0) / ((A * (1 - EE)) / (magic * sqrtMagic) * PI)
         dLng = (dLng * 180.0) / (A / sqrtMagic * cos(radLat) * PI)
-        val mgLat = gcjLat + dLat
-        val mgLng = gcjLng + dLng
         return LatLng(
-            (gcjLat * 2 - mgLat).coerceIn(-90.0, 90.0),
-            (gcjLng * 2 - mgLng).coerceIn(-180.0, 180.0),
+            (wgsLat + dLat).coerceIn(-90.0, 90.0),
+            (wgsLng + dLng).coerceIn(-180.0, 180.0),
         )
     }
 
@@ -103,30 +118,20 @@ object AmapKeyStore {
         val y = bdLat - 0.006
         val z = sqrt(x * x + y * y) - 0.00002 * sin(y * X_PI)
         val theta = atan2(y, x) - 0.000003 * cos(x * X_PI)
-        val gcjLng = z * cos(theta)
-        val gcjLat = z * sin(theta)
+        val gcjLng = (z * cos(theta)).coerceIn(-180.0, 180.0)
+        val gcjLat = (z * sin(theta)).coerceIn(-90.0, 90.0)
         return gcj02ToWgs84(gcjLat, gcjLng)
     }
+
+    /** Full structured coordinate parser (supports URLs, DMS, labels, China lng/lat swap, datum hint). */
+    fun parseCoordinate(raw: String): CoordinateInputParser.Parsed? = CoordinateInputParser.parse(raw)
 
     /**
      * Parses free-form clipboard text into (lat, lng, swappedOrder).
      * Automatically detects Chinese coordinate pickers that output `lng, lat` (e.g. `116.397428, 39.90923`).
      */
-    fun parseCoordinateText(raw: String): Triple<Double, Double, Boolean>? {
-        val matches = Regex("[-+]?\\d+(?:\\.\\d+)?").findAll(raw).mapNotNull { it.value.toDoubleOrNull() }.toList()
-        if (matches.size < 2) return null
-        val first = matches[0]
-        val second = matches[1]
-        return when {
-            abs(first) > 90.0 && abs(first) <= 180.0 && abs(second) <= 90.0 ->
-                Triple(second, first, true)
-            first in 72.0..136.0 && second in 3.0..54.0 ->
-                Triple(second, first, true)
-            abs(first) <= 90.0 && abs(second) <= 180.0 ->
-                Triple(first, second, false)
-            else -> null
-        }
-    }
+    fun parseCoordinateText(raw: String): Triple<Double, Double, Boolean>? =
+        CoordinateInputParser.parse(raw)?.let { Triple(it.lat, it.lng, it.swappedOrder) }
 
     private fun outOfChina(lat: Double, lng: Double): Boolean =
         lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271

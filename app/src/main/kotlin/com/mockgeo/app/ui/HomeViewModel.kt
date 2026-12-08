@@ -20,6 +20,7 @@ import com.mockgeo.app.BuildConfig
 import com.mockgeo.app.diagnostics.DiagnosticFiles
 import com.mockgeo.app.diagnostics.DiagnosticReport
 import com.mockgeo.app.diagnostics.SupportContact
+import com.mockgeo.app.overlay.JoystickOverlayService
 import com.mockgeo.app.sim.SimController
 import com.mockgeo.app.sim.SimulationService
 import com.mockgeo.core.data.prefs.AppSettings
@@ -59,6 +60,8 @@ class HomeViewModel(
     val routes = repo.observeRoutes().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val _searchResults = MutableStateFlow<List<NominatimClient.Place>>(emptyList())
     val searchResults: StateFlow<List<NominatimClient.Place>> = _searchResults
+    private val _lastSearchedQuery = MutableStateFlow("")
+    val lastSearchedQuery: StateFlow<String> = _lastSearchedQuery
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching
     private val _checks = MutableStateFlow<List<CheckResult>>(emptyList())
@@ -119,18 +122,31 @@ class HomeViewModel(
     private var locatingJob: Job? = null
     private var addressJob: Job? = null
     private var planningJob: Job? = null
+    private var checksJob: Job? = null
     private var planningGeneration = 0L
     private var searchGeneration = 0L
     private var selectionGeneration = 0L
+    private var checksGeneration = 0L
     private val amap = AmapGeoClient(appContext)
+    private val speedPersistChannel = kotlinx.coroutines.channels.Channel<Double>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     init {
         viewModelScope.launch { controller.notices.collect { _message.value = it } }
-        viewModelScope.launch { settingsRepo.settings.collect {
-            _settings.value = it
-            controller.updateSettings(it)
-            _settingsReady.value = true
-        } }
+        viewModelScope.launch {
+            settingsRepo.settings.collect {
+                _settings.value = it
+                _settingsReady.value = true
+            }
+        }
+        viewModelScope.launch {
+            for (mps in speedPersistChannel) {
+                runCatching {
+                    settingsRepo.setRouteSpeed(mps)
+                    val persisted = settingsRepo.settings.first().routeSpeedMps
+                    controller.onRouteSpeedPersisted(mps, persisted)
+                }
+            }
+        }
         viewModelScope.launch {
             settingsRepo.settings.map { it.historyLimit }.distinctUntilChanged().collect { repo.setHistoryLimit(it) }
         }
@@ -146,21 +162,28 @@ class HomeViewModel(
     }
 
     fun refreshChecks() {
-        work {
-            val current = settingsRepo.settings.first()
-            _checks.value = engineChecks(current)
+        val generation = ++checksGeneration
+        checksJob?.cancel()
+        checksJob = viewModelScope.launch {
+            try {
+                val current = settingsRepo.settings.first()
+                val updated = engineChecks(current)
+                if (generation == checksGeneration) _checks.value = updated
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Keep last known check snapshot on transient error. */ }
         }
     }
     private fun useAmap(prefs: AppSettings = settings.value) =
         prefs.mapProvider == "amap" && prefs.amapConsent && AmapKeyStore.hasAvailableKey(appContext)
 
-    fun select(pos: LatLng?) {
+    fun select(pos: LatLng?, knownName: String? = null) {
         selectionGeneration++
         _selected.value = pos
-        _selectedName.value = null
+        val cleanName = knownName?.trim()?.takeIf { it.isNotEmpty() }
+        _selectedName.value = cleanName
         addressJob?.cancel()
-        if (pos != null) addressJob = viewModelScope.launch {
-            delay(1000)
+        if (pos != null && cleanName == null) addressJob = viewModelScope.launch {
+            delay(350)
             if (_selected.value != pos || _selectedName.value != null) return@launch
             try {
                 val name = if (useAmap()) amap.reverse(pos) else nominatim.reverse(pos)
@@ -169,17 +192,34 @@ class HomeViewModel(
             catch (_: Exception) { /* Coordinates remain fully usable without an address. */ }
         }
     }
-    fun setSelectedName(name: String) { _selectedName.value = name.trim().takeIf { it.isNotEmpty() } }
+    fun setSelectedName(name: String) {
+        val clean = name.trim().takeIf { it.isNotEmpty() }
+        _selectedName.value = clean
+        if (clean != null) addressJob?.cancel()
+    }
+    fun clearSearch() {
+        searchGeneration++
+        searchJob?.cancel()
+        searchJob = null
+        _searching.value = false
+        _searchResults.value = emptyList()
+        _lastSearchedQuery.value = ""
+    }
     fun search(query: String) {
-        if (query.isBlank()) return
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            clearSearch()
+            return
+        }
         val generation = ++searchGeneration
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             _searching.value = true
             _searchResults.value = emptyList()
+            _lastSearchedQuery.value = trimmed
             try {
                 val prefs = settingsRepo.settings.first()
-                val found = if (useAmap(prefs)) amap.search(query.trim(), selected.value) else nominatim.search(query.trim())
+                val found = if (useAmap(prefs)) amap.search(trimmed, selected.value) else nominatim.search(trimmed)
                 if (generation != searchGeneration) return@launch
                 _searchResults.value = found
                 if (_searchResults.value.isEmpty()) postMessage("没有找到地点，可直接输入经纬度")
@@ -191,10 +231,10 @@ class HomeViewModel(
     fun addFavorite(name: String, pos: LatLng) = work("已加入收藏") { repo.addFavorite(name.trim().ifBlank { "未命名位置" }, pos, settings.value.altitudeM) }
     fun updateFavorite(id: Long, name: String, pos: LatLng, altitude: Double?) = work("收藏已更新") { repo.updateFavorite(id, name, pos, altitude) }
     fun selectFavorite(favorite: Favorite) = work {
-        select(LatLng(favorite.lat, favorite.lng))
-        setSelectedName(favorite.name)
+        val pos = LatLng(favorite.lat, favorite.lng)
+        select(pos, favorite.name)
         favorite.altitude?.let { settingsRepo.setAltitude(it) }
-        repo.addHistory(LatLng(favorite.lat, favorite.lng), HistorySource.FAVORITE, favorite.name)
+        repo.addHistory(pos, HistorySource.FAVORITE, favorite.name)
     }
     fun removeFavorite(id: Long) = work { repo.removeFavorite(id) }
     fun addHistory(pos: LatLng, source: HistorySource) = work { repo.addHistory(pos, source, selectedName.value) }
@@ -227,12 +267,53 @@ class HomeViewModel(
         SimulationService.startFixed(context, pos)
         repo.addHistory(pos, HistorySource.MANUAL, selectedName.value)
     }
-    fun startFixedAt(context: Context, pos: LatLng, name: String?, source: HistorySource) = work {
-        select(pos)
-        name?.let(::setSelectedName)
+    fun startFixedAt(
+        context: Context,
+        pos: LatLng,
+        name: String?,
+        source: HistorySource,
+        altitude: Double? = null,
+    ) = work {
+        select(pos, name)
+        altitude?.let { settingsRepo.setAltitude(it) }
+        val state = sim.value
+        val canSeamlessTeleport = state.engineState is EngineState.Running &&
+            (state.mode == SimController.Mode.FIXED || state.mode == SimController.Mode.JOYSTICK)
+        if (canSeamlessTeleport) {
+            altitude?.let { controller.setLiveAltitude(it) }
+            if (!SimulationService.teleport(context, pos)) {
+                postMessage("未能送达瞬移指令，请回到应用前台重试")
+                return@work
+            }
+            repo.addHistory(pos, source, name)
+            postMessage(if (!name.isNullOrBlank()) "已瞬移到「$name」" else "已瞬移到新位置")
+            return@work
+        }
         prepareStart() ?: return@work
         SimulationService.startFixed(context, pos)
         repo.addHistory(pos, source, name)
+    }
+    fun teleportSelected(context: Context) = work {
+        val pos = selected.value ?: error("请先在地图上选点或输入坐标")
+        val state = sim.value
+        check(state.engineState is EngineState.Running &&
+            (state.mode == SimController.Mode.FIXED || state.mode == SimController.Mode.JOYSTICK)) {
+            "当前模式不支持直接瞬移"
+        }
+        val label = selectedName.value
+        if (!SimulationService.teleport(context, pos)) {
+            postMessage("未能送达瞬移指令，请回到应用前台重试")
+            return@work
+        }
+        repo.addHistory(pos, HistorySource.MANUAL, label)
+        postMessage(if (!label.isNullOrBlank()) "已瞬移到「$label」" else "已瞬移到新位置")
+    }
+    fun openFloatingOverlay(context: Context) {
+        if (!Settings.canDrawOverlays(context)) {
+            postMessage("请先在权限检查中开启悬浮窗权限")
+            return
+        }
+        JoystickOverlayService.start(context)
     }
     fun stopSim(context: Context) = work { SimulationService.stop(context) }
     fun pauseSim() = work { SimulationService.pause(appContext) }
@@ -241,8 +322,8 @@ class HomeViewModel(
         val origin = (if (sim.value.engineState is EngineState.Running) sim.value.currentPosition else selected.value)
             ?: selected.value ?: error("请先选择摇杆起点")
         if (!Settings.canDrawOverlays(context)) { postMessage("请先在权限检查中开启悬浮窗权限"); return@work }
-        val prefs = prepareStart() ?: return@work
-        SimulationService.startJoystick(context, origin, prefs.routeSpeedMps)
+        prepareStart() ?: return@work
+        SimulationService.startJoystick(context, origin, controller.effectiveRouteSpeedMps())
     }
 
     private fun cancelPlanning() {
@@ -317,7 +398,7 @@ class HomeViewModel(
                 }
                 if (revision != draftRevision || generation != planningGeneration) return@launch
                 replaceDraft(result.points, controls = points, cancelInFlight = false)
-                postMessage("路线已规划，共 %.1f 公里".format(result.distanceM / 1000))
+                postMessage("路线已规划，共 %.1f 公里".format(java.util.Locale.US, result.distanceM / 1000))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { postMessage(error.message ?: "路线规划失败，请重试")
             } finally { if (generation == planningGeneration) _planning.value = false }
@@ -331,7 +412,7 @@ class HomeViewModel(
         _routeMode.value = route.mode
         _routeProfile.value = route.profile
         replaceDraft(route.points.map { LatLng(it.lat, it.lng) }, route.points, route.controlPoints)
-        routeDraft.value.firstOrNull()?.let { select(it); setSelectedName(route.name) }
+        routeDraft.value.firstOrNull()?.let { select(it, route.name) }
     }
     fun renameRoute(route: Route, name: String) = work("路线已重命名") { repo.renameRoute(route.id, name.trim()) }
     fun deleteRoute(id: Long) = work { repo.deleteRoute(id) }
@@ -340,13 +421,13 @@ class HomeViewModel(
         val details = detailedDraft.toList()
         val revision = draftRevision
         require(points.size >= 2) { "路线至少需要两个点" }
-        val prefs = prepareStart() ?: return@work
+        prepareStart() ?: return@work
         check(revision == draftRevision) { "路线已更改，请重新开始" }
-        SimulationService.startRoute(context, "当前路线", points, mode, prefs.routeSpeedMps, details)
+        SimulationService.startRoute(context, "当前路线", points, mode, controller.effectiveRouteSpeedMps(), details)
     }
     fun startSavedRoute(context: Context, route: Route) = work {
-        val prefs = prepareStart() ?: return@work
-        SimulationService.startRoute(context, route.name, route.points.map { LatLng(it.lat, it.lng) }, route.mode, prefs.routeSpeedMps, route.points)
+        prepareStart() ?: return@work
+        SimulationService.startRoute(context, route.name, route.points.map { LatLng(it.lat, it.lng) }, route.mode, controller.effectiveRouteSpeedMps(), route.points)
     }
 
     fun setEngine(id: String) = work {
@@ -385,21 +466,22 @@ class HomeViewModel(
     fun setInterval(ms: Long) = work { settingsRepo.setInterval(ms.coerceIn(200, 2000)) }
     fun setAccuracy(m: Double) = work { settingsRepo.setAccuracy(m.coerceIn(1.0, 50.0)) }
     fun setJitter(enabled: Boolean, meters: Double) = work { settingsRepo.setJitter(enabled, meters.coerceIn(0.0, 50.0)) }
-    fun setRouteSpeed(mps: Double) = work { settingsRepo.setRouteSpeed(mps.coerceIn(0.1, 30.0)) }
+    fun setRouteSpeed(mps: Double) {
+        val clamped = mps.coerceIn(0.1, 30.0)
+        controller.setLiveRouteSpeed(clamped)
+        speedPersistChannel.trySend(clamped)
+    }
     fun setAltitude(m: Double) = work { settingsRepo.setAltitude(m.coerceIn(-500.0, 9000.0)) }
     fun setSatellites(n: Int) = work { settingsRepo.setSatellites(n.coerceIn(0, 64)) }
     fun setStepCadence(spm: Int) = work { settingsRepo.setStepCadence(spm.coerceIn(0, 300)) }
     fun setNetworkProviderToo(too: Boolean) = work { settingsRepo.setNetworkProviderToo(too) }
     fun setSineCurve(on: Boolean) = work { settingsRepo.setSineCurve(on) }
     fun resetParametersToDefault() = work("已恢复默认模拟参数") {
-        settingsRepo.setRouteSpeed(1.4)
-        settingsRepo.setSineCurve(true)
-        settingsRepo.setAccuracy(3.0)
-        settingsRepo.setAltitude(0.0)
-        settingsRepo.setSatellites(12)
-        settingsRepo.setInterval(1000L)
-        settingsRepo.setNetworkProviderToo(false)
-        settingsRepo.setJitter(false, 0.0)
+        val defaultSpeed = AppSettings().routeSpeedMps
+        while (speedPersistChannel.tryReceive().isSuccess) Unit
+        controller.setLiveRouteSpeed(defaultSpeed)
+        settingsRepo.resetParametersToDefault()
+        controller.onRouteSpeedPersisted(defaultSpeed, settingsRepo.settings.first().routeSpeedMps)
     }
     fun setHistoryLimit(n: Int) = work { settingsRepo.setHistoryLimit(n) }
     fun setScreenKeepOn(on: Boolean) = work { settingsRepo.setScreenKeepOn(on) }
@@ -450,7 +532,7 @@ class HomeViewModel(
                     .maxByOrNull { it.elapsedRealtimeNanos }
                 if (last != null) {
                     if (generation == selectionGeneration && sim.value.engineState == EngineState.Idle) {
-                        select(LatLng(last.latitude, last.longitude)); setSelectedName("当前位置")
+                        select(LatLng(last.latitude, last.longitude), "当前位置")
                     }
                     return@launch
                 }
@@ -468,6 +550,8 @@ class HomeViewModel(
                                     continuation.resume(location)
                                 }
                             }
+                            @Suppress("OVERRIDE_DEPRECATION")
+                            @Deprecated("Legacy Android callback")
                             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
                             override fun onProviderEnabled(provider: String) = Unit
                             override fun onProviderDisabled(provider: String) = Unit
@@ -487,7 +571,7 @@ class HomeViewModel(
                     }
                 } ?: error("暂时无法获取真实位置，请到室外重试或手动选点")
                 if (generation == selectionGeneration && sim.value.engineState == EngineState.Idle) {
-                    select(LatLng(location.latitude, location.longitude)); setSelectedName("当前位置")
+                    select(LatLng(location.latitude, location.longitude), "当前位置")
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { postMessage(error.message ?: "定位失败，请检查权限") }
@@ -527,7 +611,7 @@ class HomeViewModel(
             require(track.points.size >= 2) { "GPX 路线至少需要两个点" }
             check(revision == draftRevision) { "草稿已更改，请重新导入" }
             replaceDraft(track.points.map { LatLng(it.lat, it.lng) }, track.points, emptyList())
-            select(routeDraft.value.first()); setSelectedName(track.name ?: "导入路线")
+            select(routeDraft.value.first(), track.name ?: "导入路线")
             postMessage("已导入 ${track.points.size} 个点，保留海拔和分段速度")
         }
         return null

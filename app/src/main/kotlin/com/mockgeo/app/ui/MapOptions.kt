@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,7 +35,7 @@ internal fun AmapConsentDialog(onDecline: () -> Unit, onAccept: () -> Unit) {
                 Text("你可以继续使用 OpenStreetMap，也可随时在设置中切换地图并撤回授权。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://lbs.amap.com/pages/privacy/"))) }
-                }, contentPadding = PaddingValues(0.dp)) { Icon(Icons.Default.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("阅读高德隐私政策") }
+                }, contentPadding = PaddingValues(0.dp)) { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("阅读高德隐私政策") }
             }
         },
         confirmButton = { Button(onClick = onAccept) { Text("同意并启用") } },
